@@ -40,11 +40,6 @@ export interface DecisionsLoaderResult {
 	gfxFiles: string[];
 }
 
-// Where the game keeps most decision sprites. Pinned rather than discovered, so a decision whose
-// icon the gfx index cannot place still resolves by scanning these. The vanilla file comes first
-// and Millennium Dawn's own -- which holds the great majority of them -- second.
-const decisionsGFX = ["interface/decisions.gfx", "interface/MD_decisions.gfx"];
-
 // `icon = generic_decision` is drawn from the sprite `GFX_decision_generic_decision`, but
 // `icon = GFX_decision_demobilisation_button` is already a sprite name. The prefix check is
 // case-insensitive because the lowercase `gfx_decision_*` spelling appears in the wild.
@@ -157,6 +152,8 @@ export class DecisionsLoader extends ContentLoader<DecisionsLoaderResult> {
 			...(await getGfxContainerFiles(uniq([...icons, ...categoryIcons]))),
 		];
 
+		const gfxFiles = uniq([...gfxDependencies, "interface/decisions.gfx"]);
+
 		return {
 			result: {
 				decisions: merged,
@@ -164,13 +161,14 @@ export class DecisionsLoader extends ContentLoader<DecisionsLoaderResult> {
 				scriptedGuis,
 				guiWindows: loadedGuiWindows.windows,
 				modifierDefinitions,
-				gfxFiles: uniq([...gfxDependencies, ...decisionsGFX]),
+				gfxFiles,
 			},
 			dependencies: uniq([
 				this.file,
 				...decisionDependencies,
 				...mergeInLoadResult(decisionDepFiles, "dependencies"),
 				...loadedGuiWindows.dependencies,
+				...gfxFiles,
 				`${decisionCategoriesFolder}/*`,
 				`${scriptedGuisFolder}/*`,
 			]),

@@ -184,7 +184,8 @@ function appendEffects(list: HTMLUListElement, nodes: EffectTreeNode[], budget: 
 			budget.left--;
 			list.appendChild(leafItem(node.content, node.scopeName));
 		} else if (node.kind === "group") {
-			list.appendChild(foldItem("if " + conditionToLabel(node.condition), node.items, budget));
+			const guard = node.condition === true ? undefined : "if " + conditionToLabel(node.condition);
+			list.appendChild(foldItem([node.control, guard].filter(Boolean).join(" "), node.items, budget));
 		} else {
 			for (const branch of node.items) {
 				// The weight is shown as written, for the reason chipTextFor gives: a random_list key

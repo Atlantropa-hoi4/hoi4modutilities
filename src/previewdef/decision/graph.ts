@@ -10,6 +10,7 @@ import { HOIDecision, HOIDecisionCategoryRef } from "./schema";
 import { DecisionsLoaderResult, decisionSpriteName } from "./loader";
 import { HOIDecisionCategory } from "./categories";
 import {
+	hasDecisionConditions,
 	DecisionEffectRef,
 	DecisionGraphCategoryNode,
 	DecisionGraphDecisionNode,
@@ -209,6 +210,10 @@ async function buildDecisionNode(
 		hasActivation: decision.hasActivation,
 		cancelTrigger: decision.cancelTrigger,
 		hasCancelTrigger: decision.hasCancelTrigger,
+		targetTrigger: decision.targetTrigger,
+		hasTargetTrigger: decision.hasTargetTrigger,
+		targetRootTrigger: decision.targetRootTrigger,
+		hasTargetRootTrigger: decision.hasTargetRootTrigger,
 		effects,
 		nav: navOf(decision.token, decision.file),
 	};
@@ -346,9 +351,7 @@ export function toolbarFlagsOf(
 		hasTargets: decisions.some((d) => d.badges.length > 0),
 		hasScriptedGui: categories.some((c) => c.scriptedGui?.html !== undefined),
 		hasConditions:
-			decisions.some(
-				(d) => d.hasAllowed || d.hasAvailable || d.hasVisible || d.hasActivation || d.hasCancelTrigger,
-			) || categories.some((c) => c.hasAllowed || c.hasVisible),
+			decisions.some(hasDecisionConditions) || categories.some((c) => c.hasAllowed || c.hasVisible),
 		hasIcons: nodes.some((n) => n.kind !== "unresolved" && n.icon !== undefined),
 		hasLocalisation: isLocalisationIndexEnabled(),
 		hasUnresolvedScriptedGui: categories.some(

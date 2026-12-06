@@ -13,6 +13,9 @@ export interface SharedChildEdgeLike<TTarget extends SharedChildTargetLike | str
     toScope: string;
     toNode: TTarget;
     days: number;
+    months?: number;
+    controls?: string[];
+    possibility?: string | number;
     hours: number;
     randomDays: number;
     randomHours: number;
@@ -90,6 +93,9 @@ function getEventEdgeRenderKey(edge: SharedChildEdgeLike, scopeContext: ScopeCon
         typeof edge.toNode === 'string' ? edge.toNode : edge.toNode.event?.id ?? '',
         nextScopeContext.currentScopeName,
         edge.days,
+        edge.months ?? 0,
+        JSON.stringify(edge.controls ?? []),
+        edge.possibility ?? '',
         edge.hours,
         edge.randomDays,
         edge.randomHours,

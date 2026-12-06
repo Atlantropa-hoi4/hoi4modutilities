@@ -1,6 +1,16 @@
 import { __table } from './en';
 /*eslint sort-keys: "warn"*/
 const table: Partial<typeof __table> = {
+    "focustree.inlay.file": "无法解析嵌入窗口文件 {0}：{1}",
+    "focustree.inlay.duplicate": "文件 {1} 和 {2} 中有多个 ID 为 {0} 的嵌入窗口。",
+    "focustree.inlay.anonymous": "<未命名嵌入窗口>",
+    "focustree.inlay.reference": "国策树引用了缺失的嵌入窗口 {0}。",
+    "focustree.inlay.gfx": "找不到嵌入窗口 {2} 的槽位 {1} 所需的 GFX {0}。",
+    "focustree.inlay.gui": "找不到嵌入窗口 {1} 引用的脚本 GUI 窗口 {0}。",
+    "focustree.inlay.id": "嵌入窗口引用缺少 ID。",
+    "focustree.inlay.position": "嵌入窗口 {0} 缺少位置。",
+    "focustree.inlay.override": "嵌入窗口 {0} 的位置覆盖缺少条件。",
+    "miopreview.traitlocked": "特质已锁定",
     "characterpreview.advisors": "顾问",
     "characterpreview.allowed": "允许条件",
     "characterpreview.alsoroles": "其他角色：{0}",
@@ -45,6 +55,8 @@ const table: Partial<typeof __table> = {
     "characterpreview.traitnodetail": "此特质没有预览可读取的效果",
     "characterpreview.unknowntrait": "没有特质文件定义 {0}",
     "characterpreview.visible": "显示条件",
+    "decisiontree.targetroottrigger": "决议发起国条件",
+    "decisiontree.targettrigger": "目标条件",
     "event.closeDetails": "关闭详情",
     "event.details": "详情",
     "event.noAiChance": "未指定 AI 选项权重。",

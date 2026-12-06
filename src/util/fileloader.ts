@@ -13,7 +13,7 @@ import {
     workspaceModFilesCache,
 } from './modfile';
 import { getConfiguration, getDocumentByUri } from './vsccommon';
-import { UserError } from './common';
+import { mapWithConcurrency, UserError } from './common';
 import { ZipArchive } from './zipArchive';
 import { Hoi4FsSchema } from '../constants';
 import { trimStart } from 'lodash';
@@ -21,13 +21,8 @@ import { incrementPerfCounter, measureAsync, recordPerf } from './perf';
 import { FileReadScheduler } from './fileReadScheduler';
 import type { FileReadPriority, ScheduledFileRead } from './fileReadScheduler';
 
-const dlcZipPathsCache = new PromiseCache({
-    factory: getDlcZipPaths,
-    life: 10 * 60 * 1000,
-});
-
 const dlcPathsCache = new PromiseCache({
-    factory: getDlcPaths,
+    factory: discoverDlcPaths,
     life: 10 * 60 * 1000,
 });
 
@@ -145,7 +140,6 @@ dlcZipCache = new PromiseCache({
 
 export function clearDlcZipCache(): void {
     dlcPathsCache.clear();
-    dlcZipPathsCache.clear();
     dlcZipCache?.clear();
 }
 
@@ -212,9 +206,9 @@ export async function getFilePathFromModOrHOI4(
     const conf = getConfiguration();
     if (options?.dlc !== false && conf.loadDlcContents) {
         // Find in HOI4 DLCs
-        const dlcs = await dlcZipPathsCache.get(installPath.toString());
-        if (dlcs !== null && dlcZipCache !== null) {
-            for (const dlc of dlcs) {
+        const { archives, folders } = await dlcPathsCache.get(installPath.toString());
+        if (dlcZipCache !== null) {
+            for (const dlc of archives) {
                 const dlcZip = await dlcZipCache.get(dlc.toString());
                 const entry = dlcZip.getEntry(relativePath);
                 if (entry !== null) {
@@ -223,13 +217,10 @@ export async function getFilePathFromModOrHOI4(
             }
         }
 
-        const dlcFolders = await dlcPathsCache.get(installPath.toString());
-        if (dlcFolders !== null) {
-            for (const dlc of dlcFolders) {
-                const findPath = vscode.Uri.joinPath(dlc, relativePath);
-                if (await isFile(findPath)) {
-                    return findPath;
-                }
+        for (const dlc of folders) {
+            const findPath = vscode.Uri.joinPath(dlc, relativePath);
+            if (await isFile(findPath)) {
+                return findPath;
             }
         }
     }
@@ -459,23 +450,20 @@ export async function listFilesFromModOrHOI4(
         const conf = getConfiguration();
         if (options?.dlc !== false && conf.loadDlcContents) {
             // Find in HOI4 DLCs
-            const dlcs = await dlcZipPathsCache.get(installPath.toString());
-            if (dlcs !== null && dlcZipCache !== null) {
-                for (const dlc of dlcs) {
+            const { archives, folders } = await dlcPathsCache.get(installPath.toString());
+            if (dlcZipCache !== null) {
+                for (const dlc of archives) {
                     const dlcZip = await dlcZipCache.get(dlc.toString());
                     addFiles(listFilesInDlcZipEntries(dlcZip.getEntries(), relativePath, options?.recursively));
                 }
             }
 
-            const dlcFolders = await dlcPathsCache.get(installPath.toString());
-            if (dlcFolders !== null) {
-                for (const dlc of dlcFolders) {
-                    const findPath = vscode.Uri.joinPath(dlc, relativePath);
-                    if (await isDirectory(findPath)) {
-                        try {
-                            addFiles(await readFunction(findPath));
-                        } catch(e) {}
-                    }
+            for (const dlc of folders) {
+                const findPath = vscode.Uri.joinPath(dlc, relativePath);
+                if (await isDirectory(findPath)) {
+                    try {
+                        addFiles(await readFunction(findPath));
+                    } catch(e) {}
                 }
             }
         }
@@ -561,46 +549,29 @@ function scheduleFileRead<T>(
     return scheduled;
 }
 
-async function getDlcZipPaths(installPath: string): Promise<vscode.Uri[] | null> {
-    const dlcPath = vscode.Uri.joinPath(vscode.Uri.parse(installPath), 'dlc');
-    if (!await isDirectory(dlcPath)) {
-        return null;
-    }
-
-    const dlcFolders = await readDir(dlcPath);
-    const paths = await Promise.all(dlcFolders.map(async (dlcFolder) => {
-        const dlcZipFolder = vscode.Uri.joinPath(dlcPath, dlcFolder);
-        if (await isDirectory(dlcZipFolder)) {
-            const files =  await readDir(dlcZipFolder);
-            const zipFile = files.find(file => file.endsWith('.zip'));
-            if (zipFile) {
-                return vscode.Uri.joinPath(dlcZipFolder, zipFile);
-            }
+async function discoverDlcPaths(installPath: string): Promise<{ archives: vscode.Uri[]; folders: vscode.Uri[] }> {
+    const archives: vscode.Uri[] = [];
+    const folders: vscode.Uri[] = [];
+    const installRoot = vscode.Uri.parse(installPath);
+    for (const rootName of ['dlc', 'integrated_dlc']) {
+        const root = vscode.Uri.joinPath(installRoot, rootName);
+        if (!await isDirectory(root)) {
+            continue;
         }
 
-        return null;
-    }));
-
-    return paths.filter((path): path is vscode.Uri => path !== null);
-}
-
-async function getDlcPaths(installPath: string): Promise<vscode.Uri[] | null> {
-    const dlcPath = vscode.Uri.joinPath(vscode.Uri.parse(installPath), 'dlc');
-    if (!await isDirectory(dlcPath)) {
-        return null;
-    }
-
-    const dlcFolders = await readDir(dlcPath);
-    const paths = await Promise.all(dlcFolders.map(async (dlcFolder) => {
-        const dlcZipFolder = vscode.Uri.joinPath(dlcPath, dlcFolder);
-        if (await isDirectory(dlcZipFolder) && dlcFolder.startsWith("dlc")) {
-            return dlcZipFolder;
+        const entries = await vscode.workspace.fs.readDirectory(root);
+        const packages = entries.filter(([, type]) => (type & vscode.FileType.Directory) !== 0);
+        const zipPaths = await mapWithConcurrency(packages, fileReadConcurrencyLimit, async ([name]) => {
+            const folder = vscode.Uri.joinPath(root, name);
+            const zip = (await readDir(folder)).find(file => file.endsWith('.zip'));
+            return zip ? vscode.Uri.joinPath(folder, zip) : undefined;
+        });
+        for (const [name] of packages) {
+            if (name.startsWith('dlc')) { folders.push(vscode.Uri.joinPath(root, name)); }
         }
-
-        return null;
-    }));
-
-    return paths.filter((path): path is vscode.Uri => path !== null);
+        archives.push(...zipPaths.filter((uri): uri is vscode.Uri => uri !== undefined));
+    }
+    return { archives, folders };
 }
 
 const replacePathsCache = new PromiseCache({

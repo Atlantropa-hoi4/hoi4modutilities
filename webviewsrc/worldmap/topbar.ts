@@ -105,8 +105,8 @@ export class TopBar extends Subscriber {
             return;
         }
 
-        const optionValues = new Set(options.map(option => option.value));
-        const selectedConditions = this.conditions.selectedValues$.value.filter(value => optionValues.has(value));
+        // Country-history conditions can arrive after the initial map summary.
+        const selectedConditions = this.conditions.selectedValues$.value;
         this.conditions.setupOptions(options);
         this.conditions.selectedValues$.next(selectedConditions);
         const group = this.conditions.select.closest('.group') as HTMLElement | null;
@@ -580,6 +580,9 @@ export class TopBar extends Subscriber {
     }
 }
 
-function warningToString(warning: WorldMapWarning): string {
-    return `[${warning.source.map(s => `${s.type[0].toUpperCase()}${s.type.substr(1)} ${'id' in s ? s.id : s.name}`).join(', ')}] ${warning.text}`;
+export function warningToString(warning: WorldMapWarning): string {
+    const sources = warning.source.map(s => `${s.type[0].toUpperCase()}${s.type.slice(1)} ${'id' in s ? s.id : s.name}`);
+    const prefix = sources.length ? `[${sources.join(', ')}] ` : '';
+    const files = [...new Set(warning.relatedFiles)];
+    return prefix + warning.text + (files.length ? ` (${files.join(', ')})` : '');
 }

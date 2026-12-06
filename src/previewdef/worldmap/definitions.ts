@@ -302,7 +302,7 @@ export interface TokenInFile {
     token: Token | null;
 }
 
-export type WorldMapMessage = LoadedMessage | MapReadyMessage | RequestMapItemMessage | MapItemMessage | MapUpdateCompleteMessage | ErrorMessage |
+export type WorldMapMessage = { command: 'savepreferences'; preferences: import('./preferences').WorldMapPreferences } | LoadedMessage | MapReadyMessage | RequestMapItemMessage | MapItemMessage | MapUpdateCompleteMessage | ErrorMessage |
     ProgressMessage | ProvinceMapSummaryMessage | OpenFileMessage | ExportMapMessage | MoveProvinceMessage | AddMapItemMessage | SelectMapItemMessage |
     RequestCountryLabelsMessage | CountryLabelsMessage;
 

@@ -88,7 +88,7 @@ export function getImageSizeInBytes(pixelFormat: PixelFormat, width: number, hei
         return Math.max(1, (width + 3) >> 2) * Math.max(1, (height + 3) >> 2) * getBlockSize(pixelFormat.compressFormat);
 
     } else {
-        const bytesInARow = (pixelFormat.bitsPerPixel * width + 7) >>> 3;
+        const bytesInARow = Math.ceil(pixelFormat.bitsPerPixel * width / 8);
         return bytesInARow * height;
     }
 }

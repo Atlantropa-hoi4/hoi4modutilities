@@ -45,7 +45,23 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 * Format blocks that start with content on the opening-brace line and close on a later line: a lone entry closes back into an inline block, such as `traits = { AFR_red_queen_trait }`, and other content moves to its own line. Wrapped lists that close right after their last entry keep their layout.
 * Stop classifying non-script `.txt` files in a Steam game folder (`steamapps/common/<game>`) as HOI4 scripts.
 
-## [1.0.0] - 2026/09/19 - Latest
+## [1.0.1] - 2026-12-06
+
+### Added
+* Show enclosing control blocks, weights and combined delays on event calls, and sum mean-time-to-happen units.
+* Show target conditions on decision cards and inherited availability on MIO traits.
+* Restore World Map display preferences when opening a new panel in the same workspace.
+
+### Fixed
+* Resolve decision icons from indexed sprites and explicit GFX files, and use the game's fallback artwork for missing decision and idea pictures.
+* Bind GUI navigation and visibility controls to the defining window in imported hierarchies.
+* Scroll overflowing preview panels with the mouse wheel while preserving modifier zoom.
+* Report missing Focus Tree inlay IDs, positions and override guards at their source locations.
+* Decode padded DDS rows and select a consistent layout across mip levels and texture arrays.
+* Discover integrated and loose DLC content after cache refreshes and respect mod replacement paths.
+* Redraw stationary World Map labels after language display changes and include distinct file paths in map warnings.
+
+## [1.0.0] - 2026/09/19
 
 ### Added
 * Port upstream v0.14.1-v0.17.2 preview features, including progress-bar sprites, fullscreen/common GUI controls, manual preview refresh, and Focus Tree search filters.

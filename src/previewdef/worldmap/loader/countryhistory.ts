@@ -24,9 +24,9 @@ export function parseCountryNameHistory(content: string, tag: string, bookmarks:
         })),
     ];
     for (const entry of entries) {
-        for (const { item, condition: guard, possibility } of findGuardedEffectItems(extractEffectValue(entry.nodes, scope).effect, historyNames)) {
+        for (const { item, condition: guard, possibility, controls } of findGuardedEffectItems(extractEffectValue(entry.nodes, scope).effect, historyNames)) {
             // Random outcomes cannot be selected deterministically by the map's condition UI.
-            if (possibility !== undefined || item.scopeName !== tag) {
+            if (controls?.length || possibility !== undefined || item.scopeName !== tag) {
                 continue;
             }
             const condition = andCondition(entry.condition, guard);

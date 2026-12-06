@@ -58,7 +58,7 @@ export class WorldMapContainer implements vscode.WebviewPanelSerializer {
             };
         }
 
-        this.worldMap = new WorldMap(panel);
+        this.worldMap = new WorldMap(panel, contextContainer.current?.workspaceState);
         this.worldMap.initialize();
     }
 

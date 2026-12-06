@@ -4,17 +4,17 @@ import { toggleBinder } from "./util/toolbar";
 import { minBy, maxBy } from "lodash";
 import { renderGridBoxCommon, GridBoxItem, GridBoxConnection } from "../src/util/hoi4gui/gridboxcommon";
 import { StyleTable } from "../src/util/styletable";
-import { applyCondition, ConditionItem, conditionItemToStringValue, conditionToString, stringValueToConditionItem } from "../src/hoiformat/condition";
+import { applyCondition, ConditionItem, conditionItemToStringValue, stringValueToConditionItem } from "../src/hoiformat/condition";
 import { NumberPosition } from "../src/util/common";
 import { GridBoxType } from "../src/hoiformat/gui";
 import { toNumberLike } from "../src/hoiformat/schema";
 import { feLocalize } from './util/i18n';
-import { Mio, MioTrait } from "../src/previewdef/mio/schema";
+import type { Mio, MioTrait } from "../src/previewdef/mio/schema";
 import { restoreArrayState, restoreSelectionIndex } from "./util/restoredstate";
 import { vscode } from './util/vscode';
 import type { MioEditMessage, MioParentLinkKind, MioPositionEdit } from '../src/previewdef/mio/editcommon';
 import { getMioGridDelta, hasMioDragPassedThreshold, isMioAbsolutePositionInBounds } from '../src/previewdef/mio/draginteraction';
-import { applyMioLocalPositions } from '../src/previewdef/mio/localpreview';
+import { applyMioLocalPositions, traitDisplayState } from '../src/previewdef/mio/localpreview';
 
 declare global {
     interface Window {
@@ -451,7 +451,8 @@ function traitToGridItem(
     allowBranchOptionsValue: Record<string, boolean>,
     positionByTraitId: Record<string, NumberPosition>,
 ): GridBoxItem | undefined {
-    if (allowBranchOptionsValue[trait.id] === false) {
+    const display = traitDisplayState(trait, allowBranchOptionsValue[trait.id] !== false, selectedExprs);
+    if (display === 'hidden') {
         return undefined;
     }
 
@@ -497,7 +498,7 @@ function traitToGridItem(
     return {
         id: trait.id,
         htmlId: 'trait_' + trait.id,
-        classNames: 'trait',
+        classNames: display === 'locked' ? 'trait mio-trait-locked' : 'trait',
         gridX: position.x,
         gridY: position.y,
         connections,

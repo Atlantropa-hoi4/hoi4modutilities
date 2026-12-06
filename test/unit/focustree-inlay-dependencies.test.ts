@@ -87,6 +87,23 @@ async function withInlays(run: (harness: Harness) => Promise<void>): Promise<voi
 }
 
 describe('explicit focus inlay dependencies', () => {
+    it('reports missing IDs, positions and override guards at their original source tokens', async () => {
+        await withInlays(async harness => {
+            harness.contents[mainFile] = `focus_tree = { id = MAIN inlay_window = {}
+                inlay_window = { id = custom override_position = { x = 3 }
+                    override_position = { trigger = { tag = GER } y = 2 } } }`;
+            const result = await new harness.focusLoader.FocusTreeLoader(mainFile).load(harness.session(true));
+            const warnings = result.result.focusTrees[0].warnings.filter(warning => warning.source === 'MAIN');
+            for (const [code, token] of [['inlay-id-missing', 'inlay_window'], ['inlay-position-missing', 'inlay_window'],
+                ['inlay-override-condition-missing', 'override_position']]) {
+                const matches = warnings.filter(warning => warning.code === code);
+                assert.strictEqual(matches.length, 1, code);
+                const nav = matches[0].navigations![0];
+                assert.strictEqual(nav.file, mainFile);
+                assert.strictEqual(harness.contents[mainFile].slice(nav.start, nav.end), token);
+            }
+        });
+    });
     it('loads a non-standard header file, preserves each tree condition and records its dependency', async () => {
         await withInlays(async harness => {
             const custom = 'custom/inlay/definition.txt';

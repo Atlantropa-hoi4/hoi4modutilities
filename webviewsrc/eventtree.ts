@@ -688,11 +688,14 @@ export function chipTextFor(edge: EventGraphEdge, guarded: boolean): string {
 	if (edge.scope && edge.scope !== "{event_target}") {
 		bits.push(edge.scope);
 	}
-	if (edge.days) {
+	bits.push(...edge.controls ?? []);
+	const days = edge.days + (edge.months ?? 0) * 30;
+	if (days || edge.randomDays) {
 		bits.push(
-			`${edge.randomDays ? `${edge.days}-${edge.days + edge.randomDays}` : edge.days} ${feLocalize("days", "day(s)")}`,
+			`${edge.randomDays ? `${days}-${days + edge.randomDays}` : days} ${feLocalize("days", "day(s)")}`,
 		);
-	} else if (edge.hours) {
+	}
+	if (edge.hours || edge.randomHours) {
 		bits.push(
 			`${edge.randomHours ? `${edge.hours}-${edge.hours + edge.randomHours}` : edge.hours} ${feLocalize("hours", "hour(s)")}`,
 		);

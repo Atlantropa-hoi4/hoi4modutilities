@@ -77,7 +77,7 @@ export interface DecisionCall {
 	// enclosing it. `true` for an unconditional call.
 	condition: ConditionComplexExpr;
 	// Set when the call sits in a `random_list` branch, carrying that branch's weight.
-	possibility?: number;
+	possibility?: number | string;
 	from: DecisionEffectBlockName;
 }
 
@@ -131,7 +131,9 @@ export interface HOIDecision {
 	cancelTrigger: ConditionComplexExpr;
 	hasCancelTrigger: boolean;
 	targetTrigger: ConditionComplexExpr;
+	targetRootTrigger: ConditionComplexExpr;
 	hasTargetTrigger: boolean;
+	hasTargetRootTrigger: boolean;
 	effectBlocks: DecisionEffectBlock[];
 	calls: DecisionCall[];
 	token: Token | undefined;
@@ -165,6 +167,7 @@ interface DecisionDef {
 	activation: Raw;
 	cancel_trigger: Raw;
 	target_trigger: Raw;
+	target_root_trigger: Raw;
 	complete_effect: Raw;
 	remove_effect: Raw;
 	timeout_effect: Raw;
@@ -206,6 +209,7 @@ const decisionSchema: SchemaDef<DecisionDef> = {
 	activation: "raw",
 	cancel_trigger: "raw",
 	target_trigger: "raw",
+	target_root_trigger: "raw",
 	complete_effect: "raw",
 	remove_effect: "raw",
 	timeout_effect: "raw",
@@ -340,7 +344,9 @@ function getDecision(
 		cancelTrigger: condition(def.cancel_trigger),
 		hasCancelTrigger: def.cancel_trigger !== undefined,
 		targetTrigger: condition(def.target_trigger),
+		targetRootTrigger: condition(def.target_root_trigger),
 		hasTargetTrigger: def.target_trigger !== undefined,
+		hasTargetRootTrigger: def.target_root_trigger !== undefined,
 		effectBlocks,
 		calls,
 		token: node.nameToken ?? undefined,

@@ -16,6 +16,7 @@ const mioTraitDetailKeys = new Set([
     'relative_position_id',
     'special_trait_background',
     'visible',
+    'available',
     'equipment_bonus',
     'production_bonus',
     'organization_modifier',

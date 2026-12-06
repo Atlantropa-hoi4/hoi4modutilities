@@ -17,9 +17,8 @@ import {
 	NavTarget,
 } from "./payload";
 
-// What an idea with no picture, or a picture nothing resolves, is drawn with. The game ships this
-// placeholder for exactly this case.
-const defaultIdeaIcon = "gfx/interface/ideas/WIP_idea.dds";
+// A mod can override the vanilla placeholder at the same relative path.
+const defaultIdeaIcon = "gfx/interface/ideas/idea_PLACEHOLDER.dds";
 
 export async function buildIdeaPreviewPayload(
 	loadResult: IdeasLoaderResult,

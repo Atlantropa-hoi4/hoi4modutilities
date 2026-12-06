@@ -1,7 +1,25 @@
+import { shouldZoomWheel } from '../../src/util/previewwheel';
 import { feLocalize } from './i18n';
 
 export function isZoomInput(target: EventTarget | null): boolean {
     return target instanceof Element && !!target.closest('input, textarea, select, [contenteditable="true"], [role="combobox"]');
+}
+
+export function shouldZoomAtPointer(event: WheelEvent, mode: string | undefined): boolean {
+    return shouldZoomWheel(event, mode) && (event.ctrlKey || event.metaKey || !isScrollablePanel(event.target));
+}
+
+function isScrollablePanel(target: EventTarget | null): boolean {
+    let element = target instanceof Element ? target : null;
+    while (element && element !== document.body && element !== document.documentElement) {
+        const { overflowY, overflowX } = getComputedStyle(element);
+        if ((element.scrollHeight > element.clientHeight && /^(auto|scroll|overlay)$/.test(overflowY))
+            || (element.scrollWidth > element.clientWidth && /^(auto|scroll|overlay)$/.test(overflowX))) {
+            return true;
+        }
+        element = element.parentElement;
+    }
+    return false;
 }
 
 export function installZoomControls(step: (direction: number) => void, scale: () => number): (() => void) & { dispose(): void } {

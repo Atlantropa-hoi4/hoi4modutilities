@@ -2,7 +2,8 @@ import * as vscode from 'vscode';
 import { getPreviewOptions, mioPreviewOptionKeys } from '../../util/previewoptions';
 import { getSpriteByGfxName, Image, getImageByPath } from '../../util/image/imagecache';
 import { localize, i18nTableAsScript } from '../../util/i18n';
-import { forceError, randomString } from '../../util/common';
+import { conditionToString } from "../../hoiformat/condition";
+import { forceError, jsonForScript, randomString } from '../../util/common';
 import { HOIPartial, toNumberLike, toStringAsSymbolIgnoreCase } from '../../hoiformat/schema';
 import { html, htmlEscape } from '../../util/html';
 import { htmlAttributeEscape, htmlTextEscape } from '../../util/htmlescape';
@@ -107,6 +108,8 @@ async function renderMios(
         slotsize: { width: toNumberLike(xGridSize), height: toNumberLike(yGridSize) },
     } as HOIPartial<GridBoxType>;
 
+    styleTable.raw('.mio-availability.codicon', 'display:none;');
+    styleTable.raw('.mio-trait-locked .mio-availability', 'display:block; position:absolute; top:4px; right:4px;');
     const renderedTrait: Record<string, Record<string, string>> = {};
     const assetCache: MioRenderAssetCache = {
         traitIcons: new Map(),
@@ -120,8 +123,8 @@ async function renderMios(
             renderedTraitForMio[trait.id] = (await renderTrait(trait, styleTable, gfxFiles, file, assetCache)).replace(/\s\s+/g, ' ')));
     }
 
-    jsCodes.push('window.mios = ' + JSON.stringify(mios));
-    jsCodes.push('window.renderedTrait = ' + JSON.stringify(renderedTrait));
+    jsCodes.push('window.mios = ' + jsonForScript(mios));
+    jsCodes.push('window.renderedTrait = ' + jsonForScript(renderedTrait));
     jsCodes.push('window.gridBox = ' + JSON.stringify(gridBox));
     jsCodes.push('window.styleNonce = ' + JSON.stringify(styleNonce));
     jsCodes.push('window.xGridSize = ' + xGridSize);
@@ -245,7 +248,8 @@ async function renderTrait(
         assetCache.traitLabels.set(trait.name, traitLabelPromise);
     }
     const traitLabel = await traitLabelPromise;
-    const traitTitle = `${trait.id}${traitLabel ? `\n${traitLabel}` : ''}\n({{position}})`;
+    const requirement = trait.available === undefined ? '' : '\navailable = ' + conditionToString(trait.available);
+    const traitTitle = `${trait.id}${traitLabel ? `\n${traitLabel}` : ''}\n({{position}})${requirement}`;
     if (traitIcon) {
         let iconPromise = assetCache.traitIcons.get(traitIcon);
         if (!iconPromise) {
@@ -308,6 +312,8 @@ async function renderTrait(
         end="${trait.token?.end}"
         ${file === trait.file ? '' : `file="${htmlAttributeEscape(trait.file)}"`}
         title="${htmlAttributeEscape(traitTitle)}">
+            ${trait.available === undefined ? '' : `<span class="mio-availability codicon codicon-lock" role="img"
+                aria-label="${htmlAttributeEscape(localize('miopreview.traitlocked', 'Trait locked'))}"></span>`}
             <div class="
                 ${styleTable.style('effect-host', () => `
                     text-align: center;

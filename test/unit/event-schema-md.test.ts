@@ -26,6 +26,25 @@ function childrenOf(event: HOIEvent, optionName: string): ChildEvent[] {
 }
 
 describe('previewdef/event/schema option triggers', () => {
+    it('sums MTTH units and preserves nested call timing, weights and guards', () => {
+        const [event] = eventsOf(`add_namespace = test country_event = {
+            id = test.1 mean_time_to_happen = { days = 5 months = 1 years = 1 }
+            immediate = { random_list = {
+                weight_var = { random = { chance = 25 while = { limit = { tag = GER }
+                    country_event = { id = test.2 months = 1 days = 2 hours = 3 }
+                    country_event = { id = test.2 months = 2 days = 2 hours = 3 }
+                } } }
+                0 = { country_event = test.3 } 2.5 = { country_event = test.4 }
+            } }
+        }`);
+        assert.strictEqual(event.meanTimeToHappenBase, 400);
+        const calls = event.immediate.childEvents;
+        assert.deepStrictEqual(calls.map(call => call.possibility), ['weight_var', 'weight_var', 2.5]);
+        assert.deepStrictEqual(calls.slice(0, 2).map(c => [c.months, c.days, c.hours]), [[1, 2, 3], [2, 2, 3]]);
+        assert.deepStrictEqual(calls[0].controls, ['random (chance = 25)', 'while']);
+        assert.match(conditionToString(calls[0].condition), /tag = GER/);
+        assert.ok(!calls.some(call => call.eventName === 'test.3'));
+    });
     it('preserves repeated conditional descriptions and AI choice metadata separately from effects', () => {
         const [event] = eventsOf(`add_namespace = detail
             country_event = { id = detail.1 desc = detail.plain

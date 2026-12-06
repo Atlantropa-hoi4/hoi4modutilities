@@ -1,6 +1,16 @@
 import { __table } from './en';
 /*eslint sort-keys: "warn"*/
 const table: Partial<typeof __table> = {
+    "focustree.inlay.file": "인레이 창 파일 {0}을(를) 분석하지 못했습니다: {1}",
+    "focustree.inlay.duplicate": "파일 {1} 및 {2}에 ID가 {0}인 인레이 창이 중복됩니다.",
+    "focustree.inlay.anonymous": "<이름 없는 인레이>",
+    "focustree.inlay.reference": "중점 계통도가 존재하지 않는 인레이 창 {0}을(를) 참조합니다.",
+    "focustree.inlay.gfx": "인레이 {2}의 슬롯 {1}에 지정된 GFX {0}을(를) 찾을 수 없습니다.",
+    "focustree.inlay.gui": "인레이 {1}의 스크립트 GUI 창 {0}을(를) 찾을 수 없습니다.",
+    "focustree.inlay.id": "인레이 창 참조에 ID가 없습니다.",
+    "focustree.inlay.position": "인레이 창 {0}에 위치가 없습니다.",
+    "focustree.inlay.override": "인레이 창 {0}의 위치 재정의에 조건이 없습니다.",
+    "miopreview.traitlocked": "특성 잠김",
     "characterpreview.advisors": "고문",
     "characterpreview.allowed": "허용 조건",
     "characterpreview.alsoroles": "다른 역할: {0}",
@@ -116,7 +126,9 @@ const table: Partial<typeof __table> = {
     "decisiontree.skipped": "{0}개가 필터로 제외됨",
     "decisiontree.skippedtitle": "이 결정과 다음 결정 사이에서 필터로 제외됨: {0}",
     "decisiontree.statetarget": "주 대상",
+    "decisiontree.targetroottrigger": "결정 실행국 조건",
     "decisiontree.targets": "대상: {0}",
+    "decisiontree.targettrigger": "대상 조건",
     "decisiontree.timeouteffect": "시간 초과 시",
     "decisiontree.unresolved": "이 파일에 정의되지 않음",
     "decisiontree.visible": "표시 조건",

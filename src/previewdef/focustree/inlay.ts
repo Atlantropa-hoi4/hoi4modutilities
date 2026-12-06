@@ -172,7 +172,7 @@ async function loadFocusInlayFile(file: string): Promise<ParsedInlayFileCache> {
     } catch (e) {
         return { inlays: [], files: [file], warnings: [createParseWarning({
             code: 'inlay-file-parse-failed',
-            text: localize("TODO", "Failed to parse inlay window file {0}: {1}", file, e instanceof Error ? e.message : String(e)),
+            text: localize("focustree.inlay.file", "Failed to parse inlay window file {0}: {1}", file, e instanceof Error ? e.message : String(e)),
             source: file,
         })] };
     }
@@ -197,7 +197,7 @@ function parseInlayNode(node: Node, file: string): ParsedInlayFile {
             const other = duplicateIds[inlay.id]!;
             warnings.push(createParseWarning({
                 code: 'inlay-duplicate-id',
-                text: localize("TODO", "There're more than one inlay windows with ID {0} in files: {1}, {2}.", inlay.id, other.file, inlay.file),
+                text: localize("focustree.inlay.duplicate", "There're more than one inlay windows with ID {0} in files: {1}, {2}.", inlay.id, other.file, inlay.file),
                 source: inlay.id,
                 relatedFocusIds: [inlay.id],
                 navigations: [
@@ -216,7 +216,7 @@ function parseInlayNode(node: Node, file: string): ParsedInlayFile {
 }
 
 function parseSingleInlayNode(node: Node, file: string): FocusTreeInlay {
-    const id = node.name ?? localize("TODO", "<anonymous inlay>");
+    const id = node.name ?? localize("focustree.inlay.anonymous", "<anonymous inlay>");
     const children = Array.isArray(node.value) ? node.value : [];
     const conditionExprs: ConditionItem[] = [];
     const scriptedImages: FocusInlayImageSlot[] = [];
@@ -324,7 +324,7 @@ export function resolveInlaysForTree(refs: FocusTreeInlayRef[], allInlays: Focus
         if (!matched) {
             warnings.push(createParseWarning({
                 code: 'inlay-reference-missing',
-                text: localize("TODO", "Focus tree references missing inlay window: {0}.", ref.id),
+                text: localize("focustree.inlay.reference", "Focus tree references missing inlay window: {0}.", ref.id),
                 source: ref.id,
                 navigations: ref.token ? [{ file: ref.file, start: ref.token.start, end: ref.token.end }] : undefined,
             }));
@@ -352,7 +352,7 @@ export async function resolveInlayGuiWindows(inlays: FocusTreeInlay[], session =
     }
 
     const loaded = await loadContainerWindows(inlays.flatMap(inlay => inlay.windowName ? [inlay.windowName] : []), session);
-    const resolved = resolveInlayGuiWindowLookup(inlays, loaded.windows);
+    const resolved = resolveInlayGuiWindowLookup(inlays, loaded.windows, localize);
     return { ...resolved, guiFiles: loaded.guiFiles, gfxFiles: loaded.gfxFiles, dependencies: loaded.dependencies };
 }
 
@@ -434,7 +434,7 @@ export function addInlayGfxWarnings(inlays: FocusTreeInlay[], warnings: FocusWar
 
                 warnings.push(createParseWarning({
                     code: 'inlay-gfx-missing',
-                    text: localize("TODO", "Can't resolve inlay GFX {0} for slot {1} in inlay {2}.", option.gfxName, slot.id, inlay.id),
+                    text: localize("focustree.inlay.gfx", "Can't resolve inlay GFX {0} for slot {1} in inlay {2}.", option.gfxName, slot.id, inlay.id),
                     source: inlay.id,
                     navigations: option.token ? [{ file: option.file, start: option.token.start, end: option.token.end }] : undefined,
                 }));
@@ -443,13 +443,30 @@ export function addInlayGfxWarnings(inlays: FocusTreeInlay[], warnings: FocusWar
     }
 }
 
-export function parseInlayWindowRef(node: Node, file: string): FocusTreeInlayRef | undefined {
+export function parseInlayWindowRef(node: Node, file: string, treeId: string, warnings: FocusWarning[]): FocusTreeInlayRef | undefined {
     const idNode = Array.isArray(node.value) ? node.value.find(child => child.name?.toLowerCase() === "id") : undefined;
     const positionNode = Array.isArray(node.value) ? node.value.find(child => child.name?.toLowerCase() === "position") : undefined;
     const id = idNode ? convertNodeToJson<string>(idNode, "string") : undefined;
     const position = positionNode ? convertNodeToJson<Position>(positionNode, positionSchema) : undefined;
+    function warn(code: string, text: string, target = node) {
+        const token = target.nameToken;
+        warnings.push(createParseWarning({ code, text, source: treeId,
+            navigations: token ? [{ file, start: token.start, end: token.end }] : undefined }));
+    }
     if (!id) {
+        warn('inlay-id-missing', localize('focustree.inlay.id', 'Inlay window reference has no ID.'));
         return undefined;
+    }
+    if (!position) {
+        warn('inlay-position-missing', localize('focustree.inlay.position', 'Inlay window {0} has no position.', id));
+    }
+    for (const child of Array.isArray(node.value) ? node.value : []) {
+        if (child.name?.toLowerCase() !== 'override_position') { continue; }
+        const hasCondition = Array.isArray(child.value) && child.value.some(field =>
+            field.name?.toLowerCase() === 'trigger' && Array.isArray(field.value) && field.value.length > 0);
+        if (!hasCondition) {
+            warn('inlay-override-condition-missing', localize('focustree.inlay.override', 'Position override for inlay window {0} has no condition.', id), child);
+        }
     }
 
     return {

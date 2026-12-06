@@ -1,19 +1,31 @@
 import { Loader } from './loader';
 import { ViewPoint } from './viewpoint';
 import { topBarHeight, TopBar } from './topbar';
+import { vscode } from '../util/vscode';
+import { initialMapState, mapPreferences, type WorldMapPreferences } from '../../src/previewdef/worldmap/preferences';
+import type { WorldMapMessage } from '../../src/previewdef/worldmap/definitions';
 import { getState, setState } from '../util/common';
 import { Renderer } from './renderer';
 import { fromEvent, Subscription } from 'rxjs';
 import { WorldMapStateBatcher } from './statebatcher';
 
+declare global {
+    interface Window { worldMapPreferences?: WorldMapPreferences }
+}
+
 window.addEventListener('load', function initializeWorldMap() {
-    const state = getState();
+    const state = initialMapState(vscode.getState(), window.worldMapPreferences);
     const loader = new Loader();
     const mainCanvas = document.getElementById('main-canvas') as HTMLCanvasElement;
     const viewPoint = new ViewPoint(mainCanvas, loader, topBarHeight, state.viewPoint || { x: 0, y: -topBarHeight, scale: 1 });
     const topBar = new TopBar(mainCanvas, viewPoint, loader, state);
     const renderer = new Renderer(mainCanvas, viewPoint, loader, topBar);
-    const stateBatcher = new WorldMapStateBatcher(setState);
+    const stateBatcher = new WorldMapStateBatcher(patch => {
+        setState(patch);
+        if (Object.keys(mapPreferences(patch)).length > 0) {
+            vscode.postMessage<WorldMapMessage>({ command: 'savepreferences', preferences: mapPreferences(getState()) });
+        }
+    });
 
     const subscriptions: Subscription[] = [
         fromEvent(mainCanvas, 'contextmenu').subscribe(event => event.preventDefault()),

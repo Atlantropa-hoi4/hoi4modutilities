@@ -51,6 +51,7 @@ export interface EffectLine {
 // Effects that only run when a condition holds -- an `if` / `else_if` / `else` in the file, with
 // every enclosing guard already folded into `condition` by extractEffectValue.
 export interface EffectGroup {
+	control?: string;
 	kind: "group";
 	condition: ConditionComplexExpr;
 	items: EffectTreeNode[];
@@ -59,7 +60,7 @@ export interface EffectGroup {
 // One `random_list`: exactly one of the branches runs, with the weight it was written with.
 export interface EffectChoice {
 	kind: "choice";
-	items: { possibility: number; effect: EffectTreeNode[] }[];
+	items: { possibility: number | string; effect: EffectTreeNode[] }[];
 }
 
 export type EffectTreeNode = EffectLine | EffectGroup | EffectChoice;

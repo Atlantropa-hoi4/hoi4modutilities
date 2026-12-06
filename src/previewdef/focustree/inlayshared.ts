@@ -1,5 +1,5 @@
-import { ContainerWindowType } from "../../hoiformat/gui";
-import { HOIPartial } from "../../hoiformat/schema";
+import type { ContainerWindowType } from "../../hoiformat/gui";
+import type { HOIPartial } from "../../hoiformat/schema";
 
 export interface InlayGuiLookupWindow {
     file: string;
@@ -33,6 +33,7 @@ export interface InlayGfxResolver {
 export function resolveInlayGuiWindowLookup<T extends InlayGuiLookupTarget>(
     inlays: T[],
     windowsByName: Record<string, InlayGuiLookupWindow>,
+    localize: typeof import("../../util/i18n").localize,
 ): { guiFiles: string[], warnings: InlayGuiLookupWarning[] } {
     const warnings: InlayGuiLookupWarning[] = [];
     const resolvedGuiFiles = new Set<string>();
@@ -48,7 +49,7 @@ export function resolveInlayGuiWindowLookup<T extends InlayGuiLookupTarget>(
                 code: 'inlay-gui-window-missing',
                 severity: 'warning',
                 kind: 'parse',
-                text: `Can't resolve scripted GUI window ${inlay.windowName} for inlay ${inlay.id}.`,
+                text: localize("focustree.inlay.gui", "Can't resolve scripted GUI window {0} for inlay {1}.", inlay.windowName, inlay.id),
                 source: inlay.id,
                 navigations: inlay.token ? [{ file: inlay.file, start: inlay.token.start, end: inlay.token.end }] : undefined,
             });

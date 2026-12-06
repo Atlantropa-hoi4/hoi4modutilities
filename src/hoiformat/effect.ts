@@ -18,11 +18,12 @@ export interface RandomListEffect {
 }
 
 interface RandomListEffectItem {
-    possibility: number;
+    possibility: number | string;
     effect: EffectComplexExpr;
 }
 
 export interface EffectByCondition {
+    control?: string;
     condition: ConditionComplexExpr;
     items: EffectComplexExpr[];
 }
@@ -51,7 +52,7 @@ export function projectEffects(effect: EffectComplexExpr): EffectTreeNode[] {
         if (items.length === 0) {
             return [];
         }
-        return effect.condition === true ? items : [{ kind: 'group', condition: effect.condition, items }];
+        return effect.condition === true && !effect.control ? items : [{ kind: 'group', condition: effect.condition, ...(effect.control && { control: effect.control }), items }];
     }
 
     const items = effect.items
@@ -61,9 +62,10 @@ export function projectEffects(effect: EffectComplexExpr): EffectTreeNode[] {
 }
 
 export interface GuardedEffectItem {
+    controls?: string[];
     item: EffectItem;
     condition: ConditionComplexExpr;
-    possibility: number | undefined;
+    possibility: number | string | undefined;
 }
 
 /** Finds named effect statements and preserves the guards and random-list weight around them. */
@@ -71,8 +73,9 @@ export function findGuardedEffectItems(
     effect: EffectComplexExpr,
     names: readonly string[],
     condition: ConditionComplexExpr = true,
-    possibility: number | undefined = undefined,
+    possibility: number | string | undefined = undefined,
     result: GuardedEffectItem[] = [],
+    controls?: string[],
 ): GuardedEffectItem[] {
     if (effect === null) {
         return result;
@@ -80,13 +83,14 @@ export function findGuardedEffectItems(
     if ('nodeContent' in effect) {
         const name = effect.node.name?.toLowerCase();
         if (name && names.includes(name)) {
-            result.push({ item: effect, condition, possibility });
+            result.push({ item: effect, condition, possibility, controls });
         }
     } else if ('condition' in effect) {
         const inner = andCondition(condition, effect.condition);
-        effect.items.forEach(item => findGuardedEffectItems(item, names, inner, possibility, result));
+        const nested = effect.control ? [...(controls ?? []), effect.control] : controls;
+        effect.items.forEach(item => findGuardedEffectItems(item, names, inner, possibility, result, nested));
     } else {
-        effect.items.forEach(item => findGuardedEffectItems(item.effect, names, condition, item.possibility, result));
+        effect.items.forEach(item => findGuardedEffectItems(item.effect, names, condition, item.possibility, result, controls));
     }
     return result;
 }
@@ -130,7 +134,9 @@ function extractEffectByCondition(
             if (Array.isArray(child.value)) {
                 pushItemsToResult();
                 const randomListItems = child.value.map(n => {
-                    const possibility = parseInt(n.name ?? '0');
+                    const weight = n.name ?? '0';
+                    const numericWeight = Number(weight);
+                    const possibility = weight.trim() && Number.isFinite(numericWeight) ? numericWeight : weight;
                     const effect = extractEffectByCondition(n.value, scopeStack, condition, [], ['modifier']);
                     return {
                         possibility,
@@ -139,6 +145,15 @@ function extractEffectByCondition(
                 });
                 result.push({ items: randomListItems });
             }
+
+        } else if ((childName === 'random' || childName === 'while') && Array.isArray(child.value)) {
+            pushItemsToResult();
+            const limit = child.value.find(node => node.name?.toLowerCase() === 'limit');
+            const chance = child.value.find(node => node.name?.toLowerCase() === 'chance');
+            const control = chance && childName === 'random' ? 'random (' + nodeToString(chance) + ')' : childName;
+            const guard = limit ? andCondition(condition, extractConditionFolder(limit.value, scopeStack, 'and')) : condition;
+            const body = extractEffectByCondition(child.value, scopeStack, true, [], ['limit', 'chance']);
+            result.push({ control, condition: guard, items: [body] });
 
         } else if (childName === 'if') {
             if (Array.isArray(child.value)) {
@@ -261,7 +276,7 @@ function simplifyEffect(effect: EffectComplexExpr): EffectComplexExpr {
             return null;
         }
 
-        if (effect.condition === true) {
+        if (!effect.control && effect.condition === true) {
             if (items.length === 1) {
                 return simplifyEffect(items[0]);
             }
@@ -273,20 +288,10 @@ function simplifyEffect(effect: EffectComplexExpr): EffectComplexExpr {
         };
 
     } else if (!('nodeContent' in effect)) {
-        let items = effect.items.filter(i => i.possibility > 0);
-        if (items.length === 0) {
-            return null;
-        }
-
-        if (items.length === 1) {
-            return simplifyEffect(items[0].effect);
-        }
-        
-        items = items.map(i => ({ ...i, effect: simplifyEffect(i.effect) }));
-        return {
-            ...effect,
-            items,
-        };
+        const items = effect.items
+            .filter(item => typeof item.possibility === 'string' || item.possibility > 0)
+            .map(item => ({ ...item, effect: simplifyEffect(item.effect) }));
+        return items.length ? { items } : null;
 
     } else {
         return effect;

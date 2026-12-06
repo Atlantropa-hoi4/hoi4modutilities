@@ -35,6 +35,7 @@ export interface MioTrait {
     x: number;
     y: number;
     relativePositionId: string | undefined;
+    available?: ConditionComplexExpr;
     visible: ConditionComplexExpr;
     hasVisible: boolean;
     specialTraitBackground: boolean;
@@ -69,6 +70,7 @@ interface MioTraitDef {
     };
     relative_position_id: string;
     special_trait_background: boolean;
+    available: Raw;
     visible: Raw;
     equipment_bonus: Raw;
     production_bonus: Raw;
@@ -95,6 +97,7 @@ const mioTraitSchema: SchemaDef<MioTraitDef> = {
         y: "number",
     },
     relative_position_id: "string",
+    available: "raw",
     visible: "raw",
     special_trait_background: "boolean",
     equipment_bonus: "raw",
@@ -330,6 +333,7 @@ function getTrait(
         parent,
         exclusive: traitDef.mutually_exclusive._values,
         relativePositionId: traitDef.relative_position_id,
+        available: traitDef.available && extractConditionValue(traitDef.available._raw.value, { scopeName: '', scopeType: 'mio' }, conditionExprs).condition,
         visible,
         hasVisible: traitDef.visible !== undefined,
         specialTraitBackground: traitDef.special_trait_background ?? false,
@@ -399,6 +403,12 @@ function overrideTrait(
     }
     if (deletedValues.has('special_trait_background')) {
         trait.specialTraitBackground = false;
+    }
+    if (deletedValues.has('available')) {
+        delete trait.available;
+    }
+    if (traitDef.available) {
+        trait.available = extractConditionValue(traitDef.available._raw.value, { scopeName: '', scopeType: 'mio' }, conditionExprs).condition;
     }
     if (deletedValues.has('visible')) {
         trait.visible = true;

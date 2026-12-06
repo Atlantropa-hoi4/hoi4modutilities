@@ -69,7 +69,7 @@ describe('focus tree inlay helpers', () => {
                 file: 'interface/sample.gui',
                 window: resolvedWindow,
             },
-        });
+        }, (_key, message) => message);
 
         assert.deepStrictEqual(result.guiFiles, ['interface/sample.gui']);
         assert.strictEqual(result.warnings.length, 1);

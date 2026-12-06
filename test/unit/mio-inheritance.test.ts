@@ -1,4 +1,6 @@
 import * as assert from 'assert';
+import { traitDisplayState } from '../../src/previewdef/mio/localpreview';
+import { applyCondition } from '../../src/hoiformat/condition';
 import Module = require('module');
 import { parseHoi4File } from '../../src/hoiformat/hoiparser';
 
@@ -22,6 +24,22 @@ if (previousModule) {
 }
 
 describe('MIO inherited-trait toolbar data', () => {
+    it('inherits and overrides availability independently of visibility and edit provenance', () => {
+        const mios = getMiosFromFile(parseHoi4File(`base = { trait = { token = a position = { x = 3 y = 4 }
+                available = { has_tech = sonar } } }
+            child = { include = base }
+            changed = { include = child override_trait = { token = a available = { tag = GER } } }
+            cleared = { include = changed override_trait = { token = a delete_included_values = { available } } }`), [], 'mio.txt');
+        const get = (id: string) => mios.find(mio => mio.id === id)!;
+        const inherited = get('child').traits.a;
+        assert.ok(applyCondition(inherited.visible, []));
+        assert.strictEqual(traitDisplayState(inherited, true, []), 'locked');
+        assert.strictEqual(traitDisplayState(inherited, false, []), 'hidden');
+        assert.strictEqual(traitDisplayState(inherited, true, get('child').conditionExprs), 'available');
+        assert.deepStrictEqual([inherited.x, inherited.y, inherited.sourceMioId, inherited.edit.definitionKind], [3, 4, 'base', 'inherited']);
+        assert.ok(!applyCondition(get('changed').traits.a.available!, get('base').conditionExprs));
+        assert.strictEqual(get('cleared').traits.a.available, undefined);
+    });
     it('distinguishes inherited, added and overridden traits without modifying the base MIO', () => {
         const mios = getMiosFromFile(parseHoi4File(`
             base = {

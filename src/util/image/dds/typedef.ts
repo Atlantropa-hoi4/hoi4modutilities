@@ -1,3 +1,4 @@
+export const DDSD_PITCH = 0x8;
 export const DDS_MAGIC = 0x20534444;
 
 export const HEADER_LENGTH_INT = 32;

@@ -1,30 +1,30 @@
-import { chain } from 'lodash';
 import * as vscode from 'vscode';
 import { ContainerWindowType } from '../../hoiformat/gui';
-import { HOIPartial, NumberLike, parseNumberLike, toNumberLike, toStringAsSymbolIgnoreCase } from '../../hoiformat/schema';
-import { arrayToMap, forceError } from '../../util/common';
+import { HOIPartial, parseNumberLike, toNumberLike, toStringAsSymbolIgnoreCase } from '../../hoiformat/schema';
+import { forceError, jsonForScript } from '../../util/common';
 import { debug } from '../../util/debug';
 import { getHeight, getWidth } from '../../util/hoi4gui/common';
 import { RenderContainerWindowOptions, renderContainerWindow } from '../../util/hoi4gui/containerwindow';
 import { RenderNodeCommonOptions } from '../../util/hoi4gui/nodecommon';
-import { html, htmlEscape } from '../../util/html';
+import { html, htmlEscape, previewedFileUriScript } from '../../util/html';
 import { htmlAttributeEscape, htmlTextEscape } from '../../util/htmlescape';
 import { localize } from '../../util/i18n';
 import { getSpriteByGfxNameFromResolvedFiles } from '../../util/image/imagecache';
 import { LoaderSession } from '../../util/loader/loader';
 import { StyleTable, normalizeForStyle } from '../../util/styletable';
 import { GuiFileLoader, GuiFileLoaderResult } from "./loader";
+import type { GuiToggle } from './hierarchy';
 import { featureFlagsAsScript } from '../../util/featureflags';
 
 export async function renderGuiFile(loader: GuiFileLoader, uri: vscode.Uri, webview: vscode.Webview): Promise<string> {
-    const setPreviewFileUriScript = { content: `window.previewedFileUri = "${uri.toString()}";` };
+    const setPreviewFileUriScript = previewedFileUriScript(uri);
     try {
         const session = new LoaderSession(false);
         const loadResult = await loader.load(session);
         debug('Loader session gui', session.getLoadedLoaderNames());
 
         const guiFiles = loadResult.result.guiFiles;
-        const containerWindows = chain(guiFiles).flatMap(g => g.data.guitypes).flatMap(gt => [...gt.containerwindowtype, ...gt.windowtype]).value();
+        const containerWindows = collectGuiWindows(guiFiles, loader.file);
         
         if (containerWindows.length === 0) {
             const baseContent = localize('guipreview.nocontainerwindows', 'No containerwindowtype in gui file.');
@@ -34,13 +34,15 @@ export async function renderGuiFile(loader: GuiFileLoader, uri: vscode.Uri, webv
         const styleTable = new StyleTable();
         const baseContent = await renderGuiContainerWindows(containerWindows, styleTable, loadResult.result);
 
+        const toggles = Object.fromEntries(containerWindows.map(({ id, window }) =>
+            [id, { items: windowToggles(window, id, [], styleTable) }]));
         return html(
             webview,
             baseContent,
             [
                 setPreviewFileUriScript,
                 { content: featureFlagsAsScript() },
-                { content: 'window.containerWindowToggles = ' + JSON.stringify(makeToggleContainerWindowToggleItems(containerWindows, styleTable)) + ';' },
+                { content: 'window.containerWindowToggles = ' + jsonForScript(toggles) + ';' },
                 'guipreview.js',
             ],
             [
@@ -56,12 +58,23 @@ export async function renderGuiFile(loader: GuiFileLoader, uri: vscode.Uri, webv
     }
 }
 
-async function renderGuiContainerWindows(containerWindows: HOIPartial<ContainerWindowType>[], styleTable: StyleTable, loadResult: GuiFileLoaderResult): Promise<string> {
+function collectGuiWindows(files: GuiFileLoaderResult['guiFiles'], primaryFile: string) {
+    const seen = new Set<string>();
+    return files.flatMap(({ file, data }) => data.guitypes.flatMap(type =>
+        [...type.containerwindowtype, ...type.windowtype].map(window => {
+            const name = window.name ?? '';
+            const id = seen.has(name) ? 'gui-window-' + seen.size + '-' + window._token?.start + '-' + file : 'containerwindow_' + name;
+            seen.add(name);
+            return { file: file === primaryFile ? undefined : file, window, name, id };
+        })));
+}
+
+async function renderGuiContainerWindows(containerWindows: ReturnType<typeof collectGuiWindows>, styleTable: StyleTable, loadResult: GuiFileLoaderResult): Promise<string> {
     const gfxFiles = loadResult.gfxFiles;
-    const renderedWindows = (await Promise.all(containerWindows.map(cw => renderSingleContainerWindow(cw, styleTable, gfxFiles)))).join('');
+    const renderedWindows = (await Promise.all(containerWindows.map(cw => renderSingleContainerWindow(cw.window, cw.id, cw.file, styleTable, gfxFiles)))).join('');
 
     return `
-    ${renderTopBar(containerWindows.map(cw => cw.name).filter((name): name is string => name !== undefined), styleTable)}
+    ${renderTopBar(containerWindows, styleTable)}
     <div
     id="dragger"
     additionalDraggerHostId="mainContent"
@@ -86,7 +99,7 @@ async function renderGuiContainerWindows(containerWindows: HOIPartial<ContainerW
     </div>`;
 }
 
-function renderTopBar(folders: string[], styleTable: StyleTable): string {
+function renderTopBar(folders: ReturnType<typeof collectGuiWindows>, styleTable: StyleTable): string {
     return `<div
     class="${styleTable.oneTimeStyle('folderSelectorBar', () => `
         position: fixed;
@@ -109,7 +122,7 @@ function renderTopBar(folders: string[], styleTable: StyleTable): string {
                 type="text"
                 class="${styleTable.oneTimeStyle('folderSelector', () => `min-width:200px`)}"
             >
-                ${folders.map(folder => `<option value="containerwindow_${htmlAttributeEscape(folder)}">${htmlTextEscape(folder)}</option>`)}
+                ${folders.map(folder => `<option value="${htmlAttributeEscape(folder.id)}">${htmlTextEscape(folder.name)}</option>`)}
             </select>
         </div>
         <button id="refresh" title="${localize('common.topbar.refresh.title', 'Refresh')}">
@@ -143,6 +156,8 @@ function renderTopBar(folders: string[], styleTable: StyleTable): string {
 
 async function renderSingleContainerWindow(
     containerWindow: HOIPartial<ContainerWindowType>,
+    id: string,
+    file: string | undefined,
     styleTable: StyleTable,
     gfxFiles: string[],
 ): Promise<string> {
@@ -180,7 +195,7 @@ async function renderSingleContainerWindow(
             const childContainerWindow = child as HOIPartial<ContainerWindowType>;
             return await renderContainerWindow(childContainerWindow, parentInfo, {
                 ...commonOptions,
-                classNames: 'childcontainerwindow_' + normalizeForStyle(childContainerWindow.name ?? ''),
+                id: htmlAttributeEscape(childWindowId(id, childContainerWindow)),
                 enableNavigator: true,
                 useShowPosition: true,
                 onRenderChild,
@@ -215,7 +230,8 @@ async function renderSingleContainerWindow(
     );
 
     return `<div
-        id="containerwindow_${htmlAttributeEscape(containerWindow.name ?? '')}"
+        id="${htmlAttributeEscape(id)}"
+        ${file ? `data-gui-source="${htmlAttributeEscape(file)}"` : ''}
         class="
             containerwindow
             containerwindow_${normalizeForStyle(containerWindow.name ?? '')}
@@ -225,32 +241,27 @@ async function renderSingleContainerWindow(
     </div>`;
 }
 
-interface ToggleContainerWindowItem {
-    id: string;
-    containerWindowName: string;
-    className: string;
+function childWindowId(root: string, window: HOIPartial<ContainerWindowType>): string {
+    return 'gui-widget-' + window._token?.start + '-' + root;
 }
 
-function makeToggleContainerWindowToggleItems(containerWindows: HOIPartial<ContainerWindowType>[], styleTable: StyleTable) {
-    return arrayToMap(containerWindows.map(cw => {
-        return { name: cw.name ?? '', items: makeToggleContainerWindowToggleItemsRecursively(cw, styleTable, '', 0) };
-    }), 'name');
-}
-
-function makeToggleContainerWindowToggleItemsRecursively(containerWindow: HOIPartial<ContainerWindowType>, styleTable: StyleTable, prefix: string, level: number): ToggleContainerWindowItem[] {
-    const childWindows = [...containerWindow.containerwindowtype, ...containerWindow.windowtype];
-    childWindows.sort((a, b) => (a._index ?? 0) - (b._index ?? 0));
-    return childWindows.flatMap(cw => {
-        const normalizedName = normalizeForStyle(cw.name ?? '');
-        return [
-            {
-                id: `toggleContainerWindow_${prefix}${normalizedName}`,
-                containerWindowName: cw.name ?? '',
-                className: styleTable.oneTimeStyle('level-' + level, () => 'padding-left: ' + (level * 20) + 'px;') as string,
-            },
-            ...makeToggleContainerWindowToggleItemsRecursively(cw, styleTable, prefix + normalizedName + '_', level + 1),
-        ];
-    });
+function windowToggles(window: HOIPartial<ContainerWindowType>, root: string, ancestors: string[], styles: StyleTable, legacyPrefix = 'toggleContainerWindow_'): GuiToggle[] {
+    const nameCounts = new Map<string, number>();
+    return [...window.containerwindowtype, ...window.windowtype]
+        .sort((a, b) => (a._index ?? 0) - (b._index ?? 0))
+        .flatMap(child => {
+            const target = childWindowId(root, child);
+            const name = child.name ?? '';
+            const legacyId = legacyPrefix + normalizeForStyle(name);
+            const occurrence = nameCounts.get(name) ?? 0;
+            nameCounts.set(name, occurrence + 1);
+            const id = (ancestors.at(-1) ?? 'toggle-' + root) + '/' + encodeURIComponent(name) + ':' + occurrence;
+            return [
+                { id, legacyId, target, ancestors, containerWindowName: name,
+                    className: styles.oneTimeStyle('level-' + ancestors.length, () => 'padding-left: ' + ancestors.length * 20 + 'px;') as string },
+                ...windowToggles(child, root, [...ancestors, id], styles, legacyId + '_'),
+            ];
+        });
 }
 
 function defaultGetSprite(gfxFiles: string[]) {

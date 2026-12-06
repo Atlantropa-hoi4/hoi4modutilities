@@ -1,4 +1,4 @@
-import { normalizeForStyle } from "../src/util/styletable";
+import { followsGuiToggle, restoreGuiVisibilities, type GuiToggle } from "../src/previewdef/gui/hierarchy";
 import { Checkbox } from "./util/checkbox";
 import { setState, getState, scrollToState, tryRun, subscribeRefreshButton } from "./util/common";
 import { resolveGuiPreviewFolder } from "./guipreview/state";
@@ -6,14 +6,8 @@ import { resolveGuiPreviewFolder } from "./guipreview/state";
 const existingCheckboxes: Checkbox[] = [];
 let toggleVisibilityContentVisible = getState().toggleVisibilityContentVisible;
 
-interface ToggleContainerWindowItem {
-    id: string;
-    containerWindowName: string;
-    className: string;
-}
-
 interface ToggleContainerWindowGroup {
-    items: ToggleContainerWindowItem[];
+    items: GuiToggle[];
 }
 
 declare global {
@@ -22,7 +16,7 @@ declare global {
     }
 }
 
-function replaceToggleVisibilityContent(host: HTMLDivElement, items: readonly ToggleContainerWindowItem[]) {
+function replaceToggleVisibilityContent(host: HTMLDivElement, items: readonly GuiToggle[]) {
     const itemElements = items.map(item => {
         const itemElement = document.createElement('div');
         if (item.className) {
@@ -57,10 +51,10 @@ function setupContainerWindowToggles(folder: string) {
     existingCheckboxes.forEach(checkbox => checkbox.dispose());
     existingCheckboxes.length = 0;
 
-    const containerWindowVisibilities: Record<string, boolean> = getState().containerWindowVisibilities ?? {};
     const toggleVisibilityContentInner = document.getElementById('toggleVisibilityContentInner') as HTMLDivElement;
-    const containerWindowName = folder.replace('containerwindow_', '');
-    replaceToggleVisibilityContent(toggleVisibilityContentInner, window.containerWindowToggles[containerWindowName]?.items ?? []);
+    const items = window.containerWindowToggles[folder]?.items ?? [];
+    const containerWindowVisibilities = restoreGuiVisibilities(items, getState().containerWindowVisibilities ?? {});
+    replaceToggleVisibilityContent(toggleVisibilityContentInner, items);
     const checkboxes = document.getElementsByClassName('toggleContainerWindowCheckbox');
     
     const toggleVisibility = document.getElementById('toggleVisibility') as HTMLButtonElement;
@@ -71,58 +65,26 @@ function setupContainerWindowToggles(folder: string) {
         setState({ toggleVisibilityContentVisible });
     }
 
-    const relatedContainerWindow: Record<string, HTMLElement | null> = {};
-    for (let i = 0; i < checkboxes.length; i++) {
-        const input = checkboxes.item(i) as HTMLInputElement;
-        let selector = '.containerwindow_' + normalizeForStyle(containerWindowName) + ' ';
-        for (let j = 0; j <= i; j++) {
-            const anotherInput = checkboxes.item(j) as HTMLInputElement;
-            if (input.id.startsWith(anotherInput.id)) {
-                selector = selector + '.childcontainerwindow_' + normalizeForStyle(anotherInput.attributes.getNamedItem('containerWindowName')?.value ?? '') + ' ';
-            }
-        }
-        relatedContainerWindow[input.id] = document.querySelector(selector);
-    }
-
-    for (let i = 0; i < checkboxes.length; i++) {
-        const input = checkboxes.item(i) as HTMLInputElement;
-        input.checked = !(input.id in containerWindowVisibilities) || containerWindowVisibilities[input.id];
-        
-        const containerWindow = relatedContainerWindow[input.id];
-        if (containerWindow) {
-            containerWindow.style.display = input.checked ? 'block' : 'none';
-        }
-
-        const checkbox = new Checkbox(input, input.attributes.getNamedItem('containerWindowName')?.value ?? '');
+    const controls = items.map((item, index) => {
+        const input = checkboxes.item(index) as HTMLInputElement;
+        const target = document.getElementById(item.target);
+        input.checked = containerWindowVisibilities[item.id] ?? true;
+        if (target) { target.style.display = input.checked ? 'block' : 'none'; }
+        const checkbox = new Checkbox(input, item.containerWindowName);
         existingCheckboxes.push(checkbox);
-
-        input.addEventListener('change', () => {
-            containerWindowVisibilities[input.id] = input.checked;
-            if (input.checked) {
-                for (let i = 0; i < checkboxes.length; i++) {
-                    const anotherInput = checkboxes.item(i) as HTMLInputElement;
-                    if (anotherInput !== input && (anotherInput.id.startsWith(input.id) || input.id.startsWith(anotherInput.id))) {
-                        anotherInput.checked = true;
-                        containerWindowVisibilities[anotherInput.id] = true;
-                    }
-                }
-            } else {
-                for (let i = 0; i < checkboxes.length; i++) {
-                    const anotherInput = checkboxes.item(i) as HTMLInputElement;
-                    if (anotherInput !== input && anotherInput.id.startsWith(input.id)) {
-                        anotherInput.checked = false;
-                        containerWindowVisibilities[anotherInput.id] = false;
-                    }
-                }
+        return { item, input, target, checkbox };
+    });
+    for (const changed of controls) {
+        changed.input.addEventListener('change', () => {
+            const checked = changed.input.checked;
+            for (const control of controls) {
+                if (!followsGuiToggle(control.item, changed.item, checked)) { continue; }
+                control.input.checked = checked;
+                control.checkbox.syncAriaChecked();
+                containerWindowVisibilities[control.item.id] = checked;
+                if (control.target) { control.target.style.display = checked ? 'block' : 'none'; }
             }
             setState({ containerWindowVisibilities });
-            for (let i = 0; i < checkboxes.length; i++) {
-                const input = checkboxes.item(i) as HTMLInputElement;
-                const containerWindow = relatedContainerWindow[input.id];
-                if (containerWindow) {
-                    containerWindow.style.display = input.checked ? 'block' : 'none';
-                }
-            }
         });
     }
 }

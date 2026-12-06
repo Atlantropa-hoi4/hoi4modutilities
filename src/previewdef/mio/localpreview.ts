@@ -1,4 +1,5 @@
-import type { Mio } from './schema';
+import { applyCondition, type ConditionItem } from '../../hoiformat/condition';
+import type { Mio, MioTrait } from './schema';
 import type { MioPositionEdit } from './editcommon';
 
 /** Returns an undo operation for a speculative position update. */
@@ -22,4 +23,9 @@ export function applyMioLocalPositions(mio: Mio, edits: readonly MioPositionEdit
             }
         }
     };
+}
+
+export function traitDisplayState(trait: MioTrait, visible: boolean, expressions: ConditionItem[]): 'hidden' | 'locked' | 'available' {
+    if (!visible) { return 'hidden'; }
+    return trait.available === undefined || applyCondition(trait.available, expressions) ? 'available' : 'locked';
 }

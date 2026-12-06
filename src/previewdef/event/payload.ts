@@ -90,11 +90,13 @@ export interface EventGraphEdge {
 	source: EventCallSource;
 	scope: string;
 	days: number;
+	months?: number;
 	hours: number;
 	randomDays: number;
 	randomHours: number;
 	condition: ConditionComplexExpr;
-	possibility?: number;
+	controls?: string[];
+	possibility?: number | string;
 	// The events a filter removed from between `from` and `to`. Synthesized by the webview when it
 	// contracts the graph around a filtered-out event, so the chain keeps its arrow rather than
 	// falling into two halves -- the host never sets this.

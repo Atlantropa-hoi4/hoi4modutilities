@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import { initialMapState } from '../../src/previewdef/worldmap/preferences';
 import Module = require('module');
 import type { WebviewPanel, Uri } from 'vscode';
 import { PNG } from 'pngjs';
@@ -122,6 +123,26 @@ describe('world map lazy country-label sources', () => {
             assert.ok(result.result?.glyphs[65]);
             assert.ok(reads.includes('gfx/fonts/mod_override.fnt'));
             assert.ok(!reads.includes('interface/z_dependency.gfx'));
+        });
+    });
+});
+
+describe('world map preferences', () => {
+    it('persists only workspace display preferences and restores them only for a fresh panel', async () => {
+        await withMocks({ i18n: { localizeText: (text: string) => text, i18nTableAsScript: () => '' } }, async () => {
+            const { WorldMap } = require('../../src/previewdef/worldmap/worldmap') as typeof import('../../src/previewdef/worldmap/worldmap');
+            const store = new Map<string, unknown>();
+            const settings = { viewMode: 'state', colorSet: 'owner', display: [], warningFilter: ['province'], selectedConditions: ['tag'] };
+            const fullState = { ...settings, selectedProvinceId: 7, viewPoint: { x: 8, y: 9, scale: 2 } };
+            const workspaceState = { get: (key: string) => store.get(key), update: (key: string, value: unknown) => store.set(key, value) };
+            const first = Object.assign(Object.create(WorldMap.prototype), { workspaceState });
+            await first.onMessage({ command: 'savepreferences', preferences: fullState });
+            assert.deepStrictEqual([...store.values()], [settings]);
+            const next = Object.assign(Object.create(WorldMap.prototype), { workspaceState });
+            const html = next.renderWorldMap({});
+            const defaults = JSON.parse(html.match(/window\.worldMapPreferences = (.*?);<\/script>/)[1]);
+            assert.deepStrictEqual(initialMapState(undefined, defaults), settings);
+            assert.deepStrictEqual(initialMapState({ viewMode: 'province', selectedProvinceId: 2 }, defaults), { viewMode: 'province', selectedProvinceId: 2 });
         });
     });
 });

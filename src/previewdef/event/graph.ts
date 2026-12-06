@@ -47,11 +47,13 @@ export interface EventEdge {
 	toScope: string;
 	toNode: EventNode | string;
 	days: number;
+	months?: number;
 	hours: number;
 	randomDays: number;
 	randomHours: number;
 	condition: ConditionComplexExpr;
-	possibility: number | undefined;
+	controls?: string[];
+	possibility: number | string | undefined;
 	source: EventCallSource;
 }
 
@@ -205,10 +207,12 @@ function eventToNode(
 				toNode,
 				toScope: childEvent.scopeName,
 				days: childEvent.days,
+				months: childEvent.months,
 				hours: childEvent.hours,
 				randomDays: childEvent.randomDays,
 				randomHours: childEvent.randomHours,
 				condition: childEvent.condition,
+				controls: childEvent.controls,
 				possibility: childEvent.possibility,
 				source: callSource,
 			};
@@ -448,10 +452,12 @@ async function visitNode(
 				source: child.source,
 				scope: child.toScope,
 				days: child.days,
+				months: child.months,
 				hours: child.hours,
 				randomDays: child.randomDays,
 				randomHours: child.randomHours,
 				condition: child.condition,
+				controls: child.controls,
 				possibility: child.possibility,
 			});
 		} else {

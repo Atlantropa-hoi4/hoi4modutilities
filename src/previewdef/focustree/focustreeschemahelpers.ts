@@ -84,17 +84,19 @@ export function buildFocusTreesFromFile(
         }
 
         validateRelativePositionId(focuses, parseWarnings);
+        const treeId = focusTree.id ?? localize('focustree.ananymous', '<Anonymous focus tree>');
+        const inlayWindowRefs = focusTree.inlay_window
+            .map(v => v?._raw)
+            .filter((v): v is Node => v !== undefined)
+            .map(v => parseInlayWindowRef(v, filePath, treeId, parseWarnings))
+            .filter((v): v is FocusTreeInlayRef => v !== undefined);
         const warnings = finalizeFocusTreeWarnings(focuses, parseWarnings, filePath);
 
         focusTrees.push({
-            id: focusTree.id ?? localize('focustree.ananymous', '<Anonymous focus tree>'),
+            id: treeId,
             kind: 'focus',
             focuses,
-            inlayWindowRefs: focusTree.inlay_window
-                .map(v => v?._raw)
-                .filter((v): v is Node => v !== undefined)
-                .map(v => parseInlayWindowRef(v, filePath))
-                .filter((v): v is FocusTreeInlayRef => v !== undefined),
+            inlayWindowRefs,
             inlayWindows: [],
             inlayConditionExprs: [],
             allowBranchOptions: getAllowBranchOptions(focuses),

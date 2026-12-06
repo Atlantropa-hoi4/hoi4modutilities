@@ -10,11 +10,24 @@ export class Surface {
         readonly width: number,
         readonly height: number,
         readonly pixelFormat: PixelFormat,
+        private readonly rowPitch?: number,
     ) {
     }
 
     public getPixelData(): Uint8Array {
-        return new Uint8Array(this.buffer, this.offset, this.length);
+        const bytes = new Uint8Array(this.buffer, this.offset, this.length);
+        if (this.pixelFormat.compressed || this.rowPitch === undefined) {
+            return bytes;
+        }
+        const tight = Math.ceil(this.width * this.pixelFormat.bitsPerPixel / 8);
+        if (tight === this.rowPitch) {
+            return bytes;
+        }
+        const packed = new Uint8Array(tight * this.height);
+        for (let row = 0; row < this.height; row++) {
+            packed.set(bytes.subarray(row * this.rowPitch, row * this.rowPitch + tight), row * tight);
+        }
+        return packed;
     }
 
     public getFullRgba(): Uint8Array {
@@ -53,8 +66,10 @@ export class Surface {
             throw new UserError(`Value type ${valueType} is not supported to get rgba`);
         }
 
-        const length = this.length;
-        const channelReader = getChannelReader(this.buffer, this.offset, length, pixelFormat);
+        const bytes = this.getPixelData();
+        const aligned = bytes.byteOffset % 4 === 0 ? bytes : bytes.slice();
+        const length = aligned.byteLength;
+        const channelReader = getChannelReader(aligned.buffer as ArrayBuffer, aligned.byteOffset, length, pixelFormat);
         if (channelReader === undefined) {
             throw new UserError(`Unsupported pixel format to read: ${pixelFormatToString(pixelFormat)}`);
         }
@@ -79,13 +94,13 @@ export class Surface {
         
         const bitsPerPixel = pixelFormat.bitsPerPixel;
         const bitsPerRow = bitsPerPixel * this.width;
-        const pitch = (bitsPerRow + 7) >>> 3;
+        const pitch = Math.ceil(bitsPerRow / 8);
 
         let resultOffset = 0;
 
         for (let i = 0; i < length; i += pitch) {
             for (let pb = 0; pb < bitsPerRow; pb += bitsPerPixel, resultOffset += 4) {
-                reader(readerState, i + (pb >> 3), pb & 3, channelStartByOrder, channelLengthByOrder, channelMaskByOrder, rawPixel);
+                reader(readerState, i + (pb >> 3), pb & 7, channelStartByOrder, channelLengthByOrder, channelMaskByOrder, rawPixel);
 
                 for (let j = 0; j < channelCount; j++) {
                     const channel = channelOrder[j];

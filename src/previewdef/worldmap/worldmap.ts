@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { mapPreferences } from './preferences';
 import worldmapview from './worldmapview.html';
 import worldmapviewstyles from './worldmapview.css';
 import { localize, localizeText, i18nTableAsScript } from '../../util/i18n';
@@ -7,7 +8,7 @@ import { error, debug } from '../../util/debug';
 import { WorldMapMessage, WorldMapData, MapItemMessage, RequestMapItemMessage, RequestCountryLabelsMessage, CountryLabelsData } from './definitions';
 import { matchPathEnd } from '../../util/nodecommon';
 import { writeFile, mkdirs, getDocumentByUri, dirUri, showQuickPickAnyString } from '../../util/vsccommon';
-import { slice, forceError } from '../../util/common';
+import { slice, forceError, jsonForScript } from '../../util/common';
 import { getFilePathFromMod, getHoiOpenedFileOriginalUri, readFileFromModOrHOI4 } from '../../util/fileloader';
 import { WorldMapLoader } from './loader/worldmaploader';
 import { LoaderSession } from '../../util/loader/loader';
@@ -45,7 +46,7 @@ export class WorldMap {
 
     private lastRequestedExportUri: vscode.Uri | undefined;
 
-    constructor(panel: vscode.WebviewPanel) {
+    constructor(panel: vscode.WebviewPanel, private readonly workspaceState?: vscode.Memento) {
         this.panel = panel;
         this.worldMapLoader = this.createWorldMapLoader();
         this.loadQueue = new WorldMapLoadQueue((request, signal) => this.loadWorldMapGeneration(request, signal));
@@ -138,6 +139,7 @@ export class WorldMap {
             localizeText(worldmapview),
             [
                 { content: i18nTableAsScript() },
+                { content: 'window.worldMapPreferences = ' + jsonForScript(mapPreferences(this.workspaceState?.get('worldMap.preferences'))) + ';' },
                 'worldmap.js'
             ],
             ['common.css', 'codicon.css', { content: worldmapviewstyles }]
@@ -148,6 +150,9 @@ export class WorldMap {
         try {
             debug('worldmap message ' + JSON.stringify(msg));
             switch (msg.command) {
+                case 'savepreferences':
+                    await this.workspaceState?.update('worldMap.preferences', mapPreferences(msg.preferences));
+                    break;
                 case 'loaded':
                     await this.sendProvinceMapSummaryToWebview(msg.force);
                     break;

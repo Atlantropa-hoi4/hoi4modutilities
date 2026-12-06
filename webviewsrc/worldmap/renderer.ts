@@ -232,6 +232,7 @@ export class Renderer extends Subscriber {
             selectedConditions: this.topBar.selectedConditions$.value,
             edgeVisible: displayOptions.includes('edge'),
             labelVisible: displayOptions.includes('label'),
+            localisedLabelVisible: displayOptions.includes('localisedlabel'),
             countryNameVisible: displayOptions.includes('countryname'),
             adaptZooming: displayOptions.includes('adaptzooming'),
             fastRendering: displayOptions.includes('fastrending'),

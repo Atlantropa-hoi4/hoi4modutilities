@@ -1,6 +1,16 @@
 import { __table } from './en';
 /*eslint sort-keys: "warn"*/
 const table: Partial<typeof __table> = {
+    "focustree.inlay.file": "Не удалось разобрать файл окна вставки {0}: {1}",
+    "focustree.inlay.duplicate": "В файлах {1} и {2} несколько окон вставки с ID {0}.",
+    "focustree.inlay.anonymous": "<безымянная вставка>",
+    "focustree.inlay.reference": "Дерево фокусов ссылается на отсутствующее окно вставки {0}.",
+    "focustree.inlay.gfx": "Не удалось найти GFX {0} для слота {1} вставки {2}.",
+    "focustree.inlay.gui": "Не удалось найти окно скриптового GUI {0} для вставки {1}.",
+    "focustree.inlay.id": "У ссылки на окно вставки нет ID.",
+    "focustree.inlay.position": "Не задана позиция окна вставки {0}.",
+    "focustree.inlay.override": "Для переопределения позиции окна вставки {0} не задано условие.",
+    "miopreview.traitlocked": "Особенность заблокирована",
     "characterpreview.advisors": "Советники",
     "characterpreview.allowed": "Разрешено",
     "characterpreview.alsoroles": "Также: {0}",
@@ -45,6 +55,8 @@ const table: Partial<typeof __table> = {
     "characterpreview.traitnodetail": "У этой черты нет эффектов, доступных для предпросмотра",
     "characterpreview.unknowntrait": "Черта {0} не определена ни в одном файле",
     "characterpreview.visible": "Видимость",
+    "decisiontree.targetroottrigger": "Условие для страны, принимающей решение",
+    "decisiontree.targettrigger": "Условие для цели",
     "event.closeDetails": "Закрыть подробности",
     "event.details": "Подробности",
     "event.noAiChance": "Вес выбора ИИ не указан.",

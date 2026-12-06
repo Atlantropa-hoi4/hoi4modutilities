@@ -64,6 +64,7 @@ export interface ChildEvent {
     scopeName: string;
     eventName: string;
     days: number;
+    months?: number;
     hours: number;
     randomDays: number;
     randomHours: number;
@@ -71,7 +72,8 @@ export interface ChildEvent {
     // enclosing it. `true` for an unconditional call.
     condition: ConditionComplexExpr;
     // Set when the call sits in a `random_list` branch, carrying that branch's weight.
-    possibility?: number;
+    controls?: string[];
+    possibility?: number | string;
 }
 
 interface EventFile {
@@ -119,6 +121,7 @@ interface EventOptionDef {
 interface EventEffectDef {
     id: string;
     days: number;
+    months?: number;
     hours: number;
     random: number;
     random_hours: number;
@@ -187,6 +190,7 @@ const eventFileSchema: SchemaDef<EventFile> = {
 const eventEffectDefSchema: SchemaDef<EventEffectDef> = {
     id: "string",
     days: "number",
+    months: "number",
     hours: "number",
     random: "number",
     random_hours: "number",
@@ -274,14 +278,10 @@ function convertEvent<T extends HOIEventType>(
     const after = convertOption(eventDef.after, scope, conditionExprs);
     const options = eventDef.option.map(o => convertOption(o, scope, conditionExprs));
 
-    const meanTimeToHappenBase = eventDef.mean_time_to_happen ?
-        Math.floor(eventDef.mean_time_to_happen.factor ??
-            eventDef.mean_time_to_happen.base ??
-            eventDef.mean_time_to_happen.days ??
-            (eventDef.mean_time_to_happen.months ? Math.floor(eventDef.mean_time_to_happen.months) * 30 : undefined) ??
-            (eventDef.mean_time_to_happen.years ? Math.floor(eventDef.mean_time_to_happen.years) * 365 : undefined) ??
-            1) :
-        1;
+    const mtth = eventDef.mean_time_to_happen;
+    const hasUnits = mtth && [mtth.days, mtth.months, mtth.years].some(value => value !== undefined);
+    const unitDays = hasUnits ? (mtth.days ?? 0) + 30 * Math.floor(mtth.months ?? 0) + 365 * Math.floor(mtth.years ?? 0) : 1;
+    const meanTimeToHappenBase = Math.floor(mtth?.factor ?? mtth?.base ?? unitDays);
 
     return {
         type,
@@ -343,16 +343,18 @@ function convertOption(optionRaw: Raw | undefined, scope: Scope, conditionExprs:
     // call's timing.
     const uniqueChildEvents = uniqBy(
         childEvents,
-        e => [
+        e => JSON.stringify([
             e.eventName,
             e.scopeName,
             conditionToString(e.condition),
             e.days,
+            e.months ?? 0,
             e.hours,
             e.randomDays,
             e.randomHours,
+            e.controls,
             e.possibility ?? '',
-        ].join('@'),
+        ]),
     );
 
     for (const childEvent of uniqueChildEvents) {
@@ -384,11 +386,13 @@ function effectItemToChildEvent(guarded: GuardedEffectItem): ChildEvent | undefi
     return {
         scopeName: item.scopeName,
         eventName: eventEffectDef.id,
+        ...(eventEffectDef.months !== undefined && { months: eventEffectDef.months }),
         days: eventEffectDef.days,
         hours: eventEffectDef.hours,
         randomDays: eventEffectDef.random_days,
         randomHours: eventEffectDef.random_hours === 0 ? eventEffectDef.random : eventEffectDef.random_hours,
         condition,
+        ...(guarded.controls && { controls: guarded.controls }),
         possibility,
     };
 }
@@ -405,6 +409,7 @@ function getEventEffectDef(node: Node): EventEffectDef | undefined {
     const callEventDef = convertNodeToJson<EventEffectDef>(node, eventEffectDefSchema);
     return callEventDef.id === undefined ? undefined : {
         id: callEventDef.id,
+        months: callEventDef.months,
         days: callEventDef.days ?? 0,
         hours: callEventDef.hours ?? 0,
         random: callEventDef.random ?? 0,

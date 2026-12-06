@@ -4,8 +4,7 @@ import { vscode } from './vscode';
 import { sendException } from './telemetry';
 import { forceError } from '../../src/util/common';
 import { normalizePreviewScale } from '../../src/util/previewscale';
-import { shouldZoomWheel } from '../../src/util/previewwheel';
-import { installZoomControls, isZoomInput } from './zoomcontrols';
+import { installZoomControls, shouldZoomAtPointer, isZoomInput } from './zoomcontrols';
 import { ViewportStateStore } from './viewportstate';
 import { BehaviorSubject } from 'rxjs';
 export { arrayToMap } from '../../src/util/common';
@@ -101,7 +100,7 @@ export function subscribeNavigators(root: ParentNode = document) {
             e.stopPropagation();
             const startStr = this.attributes.getNamedItem('start')?.value;
             const endStr = this.attributes.getNamedItem('end')?.value;
-            const file = this.attributes.getNamedItem('file')?.value;
+            const file = this.attributes.getNamedItem('file')?.value ?? this.closest<HTMLElement>('[data-gui-source]')?.dataset.guiSource;
             const start = !startStr || startStr === 'undefined' ? undefined : parseInt(startStr);
             const end = !endStr ? undefined : parseInt(endStr);
             const focusId = this.dataset.focusId || undefined;
@@ -230,7 +229,7 @@ export function enableZoom(contentElement: HTMLDivElement, xOffset: number, yOff
         window.scrollX + window.innerWidth / 2, window.scrollY + (window.innerHeight + yOffset) / 2), () => scale);
     window.addEventListener('wheel', function(e) {
         if (shouldDisableZoom || isZoomInput(e.target)
-            || !shouldZoomWheel(e, document.body.dataset.previewWheel)) { return; }
+            || !shouldZoomAtPointer(e, document.body.dataset.previewWheel)) { return; }
         e.preventDefault();
         if (e.deltaY !== 0) { zoom(e.deltaY < 0 ? 1 : -1, e.pageX, e.pageY); }
         updateControls();

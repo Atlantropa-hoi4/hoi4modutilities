@@ -1,6 +1,6 @@
-import { ConditionComplexExpr, ConditionItem } from "../../hoiformat/condition";
-import { EffectTreeNode, LocText, ModifierLine, NavTarget } from "../sharedpayload";
-import { DecisionCallKind, DecisionEffectBlockName } from "./schema";
+import type { ConditionComplexExpr, ConditionItem } from "../../hoiformat/condition";
+import type { EffectTreeNode, LocText, ModifierLine, NavTarget } from "../sharedpayload";
+import type { DecisionCallKind, DecisionEffectBlockName } from "./schema";
 
 // The serializable projection of a decisions file: what the host posts and the webview lays out as
 // a graph of categories, the decisions inside them, and the arrows between decisions that start or
@@ -11,8 +11,8 @@ import { DecisionCallKind, DecisionEffectBlockName } from "./schema";
 // LoaderPreview hashes it to decide whether an edit changed anything, so a stable order and
 // counter-free ids are what make an unchanged edit skip the re-render.
 
-export { LocText, NavTarget, EffectTreeNode, ModifierLine } from "../sharedpayload";
-export { DecisionCallKind, DecisionEffectBlockName } from "./schema";
+export type { LocText, NavTarget, EffectTreeNode, ModifierLine } from "../sharedpayload";
+export type { DecisionCallKind, DecisionEffectBlockName } from "./schema";
 
 // An icon, as a StyleTable class carrying the decoded image as a data URL, plus the size to draw it
 // at. The same shape the idea preview uses.
@@ -100,7 +100,16 @@ export interface DecisionGraphDecisionNode extends GraphNodeBase {
 	hasActivation: boolean;
 	cancelTrigger: ConditionComplexExpr;
 	hasCancelTrigger: boolean;
+	targetTrigger: ConditionComplexExpr;
+	hasTargetTrigger: boolean;
+	targetRootTrigger: ConditionComplexExpr;
+	hasTargetRootTrigger: boolean;
 	effects: DecisionEffectRef[];
+}
+
+export function hasDecisionConditions(node: DecisionGraphDecisionNode): boolean {
+	return node.hasAllowed || node.hasAvailable || node.hasVisible || node.hasActivation ||
+		node.hasCancelTrigger || node.hasTargetTrigger || node.hasTargetRootTrigger;
 }
 
 // A decision named by an `activate_mission` that no loaded file defines.
@@ -125,7 +134,7 @@ export interface DecisionGraphEdge {
 	// Which effect block the call was written in.
 	fromBlock?: DecisionEffectBlockName;
 	condition: ConditionComplexExpr;
-	possibility?: number;
+	possibility?: number | string;
 	// The decisions a filter removed from between `from` and `to`. Synthesized by the webview when
 	// it contracts the graph around a filtered-out decision, so a chain keeps its arrow rather than
 	// falling into two halves -- the host never sets this.

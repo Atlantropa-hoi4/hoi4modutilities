@@ -1,6 +1,16 @@
 // Hack tsc
 /*eslint sort-keys: "warn"*/
 const internalTable = /* SOT Do not remove this comment */{
+    "focustree.inlay.file": "Failed to parse inlay window file {0}: {1}",
+    "focustree.inlay.duplicate": "There're more than one inlay windows with ID {0} in files: {1}, {2}.",
+    "focustree.inlay.anonymous": "<anonymous inlay>",
+    "focustree.inlay.reference": "Focus tree references missing inlay window: {0}.",
+    "focustree.inlay.gfx": "Can't resolve inlay GFX {0} for slot {1} in inlay {2}.",
+    "focustree.inlay.gui": "Can't resolve scripted GUI window {0} for inlay {1}.",
+    "focustree.inlay.id": "Inlay window reference has no ID.",
+    "focustree.inlay.position": "Inlay window {0} has no position.",
+    "focustree.inlay.override": "Position override for inlay window {0} has no condition.",
+    "miopreview.traitlocked": "Trait locked",
     "characterpreview.advisors": "Advisors",
     "characterpreview.allowed": "Allowed",
     "characterpreview.alsoroles": "Also: {0}",
@@ -387,7 +397,9 @@ const internalTable = /* SOT Do not remove this comment */{
     "decisiontree.skipped": "{0} filtered out",
     "decisiontree.skippedtitle": "Filtered out between this decision and the next: {0}",
     "decisiontree.statetarget": "State target",
+    "decisiontree.targetroottrigger": "Decision-taker condition",
     "decisiontree.targets": "Targets: {0}",
+    "decisiontree.targettrigger": "Target condition",
     "decisiontree.timeouteffect": "When the timer runs out",
     "decisiontree.unresolved": "Not defined in this file",
     "decisiontree.visible": "Visible",

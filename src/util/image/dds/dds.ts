@@ -1,4 +1,4 @@
-import { DDSHeader, HEADER_LENGTH_INT, DDS_MAGIC, DDPF_FOURCC, DDSCAPS2_CUBEMAP, DDSCAPS2_VOLUME, DDSCAPS_MIPMAP, DDSCAPS2_CUBEMAP_POSITIVEX, DDSCAPS2_CUBEMAP_NEGATIVEX, DDSCAPS2_CUBEMAP_POSITIVEY, DDSCAPS2_CUBEMAP_NEGATIVEY, DDSCAPS2_CUBEMAP_POSITIVEZ, DDSCAPS2_CUBEMAP_NEGATIVEZ, DDSHeaderDXT10, FOURCC_DX10, HEADER_DXT10_LENGTH_INT, DDS_RESOURCE_MISC_TEXTURECUBE, ResourceDimension } from './typedef';
+import { DDSHeader, DDSD_PITCH, HEADER_LENGTH_INT, DDS_MAGIC, DDPF_FOURCC, DDSCAPS2_CUBEMAP, DDSCAPS2_VOLUME, DDSCAPS_MIPMAP, DDSCAPS2_CUBEMAP_POSITIVEX, DDSCAPS2_CUBEMAP_NEGATIVEX, DDSCAPS2_CUBEMAP_POSITIVEY, DDSCAPS2_CUBEMAP_NEGATIVEY, DDSCAPS2_CUBEMAP_POSITIVEZ, DDSCAPS2_CUBEMAP_NEGATIVEZ, DDSHeaderDXT10, FOURCC_DX10, HEADER_DXT10_LENGTH_INT, DDS_RESOURCE_MISC_TEXTURECUBE, ResourceDimension } from './typedef';
 import { Surface } from './surface';
 import { convertPixelFormat, PixelFormat, getImageSizeInBytes } from './pixelformat';
 import { UserError } from '../../common';
@@ -43,22 +43,23 @@ export class DDS {
         const mipmapCount = (header.dwCaps & DDSCAPS_MIPMAP) ? header.dwMipMapCount - 1 : 0;
         const offset = byteOffset + HEADER_LENGTH_INT * 4;
 
-        let images: Surface[];
-        if (cubeMap) {
-            const cubeMaps: string[] = [];
-            if (header.dwCaps2 & DDSCAPS2_CUBEMAP_POSITIVEX) { cubeMaps.push("X+"); }
-            if (header.dwCaps2 & DDSCAPS2_CUBEMAP_NEGATIVEX) { cubeMaps.push("X-"); }
-            if (header.dwCaps2 & DDSCAPS2_CUBEMAP_POSITIVEY) { cubeMaps.push("Y+"); }
-            if (header.dwCaps2 & DDSCAPS2_CUBEMAP_NEGATIVEY) { cubeMaps.push("Y-"); }
-            if (header.dwCaps2 & DDSCAPS2_CUBEMAP_POSITIVEZ) { cubeMaps.push("Z+"); }
-            if (header.dwCaps2 & DDSCAPS2_CUBEMAP_NEGATIVEZ) { cubeMaps.push("Z-"); }
+        const images = readSurfaces(header, pixelFormat, buffer.byteLength, rowPitch => {
+            if (cubeMap) {
+                const cubeMaps: string[] = [];
+                if (header.dwCaps2 & DDSCAPS2_CUBEMAP_POSITIVEX) { cubeMaps.push("X+"); }
+                if (header.dwCaps2 & DDSCAPS2_CUBEMAP_NEGATIVEX) { cubeMaps.push("X-"); }
+                if (header.dwCaps2 & DDSCAPS2_CUBEMAP_POSITIVEY) { cubeMaps.push("Y+"); }
+                if (header.dwCaps2 & DDSCAPS2_CUBEMAP_NEGATIVEY) { cubeMaps.push("Y-"); }
+                if (header.dwCaps2 & DDSCAPS2_CUBEMAP_POSITIVEZ) { cubeMaps.push("Z+"); }
+                if (header.dwCaps2 & DDSCAPS2_CUBEMAP_NEGATIVEZ) { cubeMaps.push("Z-"); }
 
-            [images] = parseCubeMap(buffer, offset, pixelFormat, header.dwWidth, header.dwHeight, cubeMaps, mipmapCount);
-        } else if (volume) {
-            [images] = parseVolumeTexture(buffer, offset, pixelFormat, header.dwWidth, header.dwHeight, header.dwDepth, mipmapCount);
-        } else {
-            [images] = parseTexture(buffer, offset, pixelFormat, header.dwWidth, header.dwHeight, mipmapCount);
-        }
+                return parseCubeMap(buffer, offset, pixelFormat, header.dwWidth, header.dwHeight, cubeMaps, mipmapCount, rowPitch);
+            } else if (volume) {
+                return parseVolumeTexture(buffer, offset, pixelFormat, header.dwWidth, header.dwHeight, header.dwDepth, mipmapCount, rowPitch);
+            } else {
+                return parseTexture(buffer, offset, pixelFormat, header.dwWidth, header.dwHeight, mipmapCount, rowPitch);
+            }
+        });
 
         return new DDS(header, undefined, images, cubeMap ? 'cubemap' : volume ? 'volume' : 'texture', 1, mipmapCount);
     }
@@ -74,27 +75,57 @@ export class DDS {
         }
 
         const mipmapCount = (header.dwCaps & DDSCAPS_MIPMAP) ? header.dwMipMapCount - 1 : 0;
-        let offset = byteOffset + (HEADER_LENGTH_INT + HEADER_DXT10_LENGTH_INT) * 4;
-
-        const allImages: Surface[] = [];
         const cubeMaps: string[] = ["X+", "X-", "Y+", "Y-", "Z+", "Z-"];
         const arraySize = dxt10Header.arraySize;
         const height = dxt10Header.resourceDimension === ResourceDimension.DDS_DIMENSION_TEXTURE1D ? 1 : header.dwHeight;
 
-        for (let i = 0; i < arraySize; i++) {
-            let images: Surface[];
-            if (cubeMap) {
-                [images, offset] = parseCubeMap(buffer, offset, pixelFormat, header.dwWidth, height, cubeMaps, mipmapCount);
-            } else if (volume) {
-                [images, offset] = parseVolumeTexture(buffer, offset, pixelFormat, header.dwWidth, height, header.dwDepth, mipmapCount);
-            } else {
-                [images, offset] = parseTexture(buffer, offset, pixelFormat, header.dwWidth, height, mipmapCount);
-            }
+        const allImages = readSurfaces(header, pixelFormat, buffer.byteLength, rowPitch => {
+            let offset = byteOffset + (HEADER_LENGTH_INT + HEADER_DXT10_LENGTH_INT) * 4;
+            const result: Surface[] = [];
+            for (let i = 0; i < arraySize; i++) {
+                let images: Surface[];
+                if (cubeMap) {
+                    [images, offset] = parseCubeMap(buffer, offset, pixelFormat, header.dwWidth, height, cubeMaps, mipmapCount, rowPitch);
+                } else if (volume) {
+                    [images, offset] = parseVolumeTexture(buffer, offset, pixelFormat, header.dwWidth, height, header.dwDepth, mipmapCount, rowPitch);
+                } else {
+                    [images, offset] = parseTexture(buffer, offset, pixelFormat, header.dwWidth, height, mipmapCount, rowPitch);
+                }
 
-            allImages.push(...images);
-        }
+                result.push(...images);
+            }
+            return [result, offset];
+        });
 
         return new DDS(header, dxt10Header, allImages, cubeMap ? 'cubemap' : volume ? 'volume' : 'texture', arraySize, mipmapCount);
+    }
+}
+
+class SurfaceBoundsError extends UserError {}
+
+function readSurfaces(
+    header: DDSHeader,
+    pixelFormat: PixelFormat,
+    bufferLength: number,
+    readLayout: (rowPitch?: number) => [Surface[], number],
+): Surface[] {
+    const pitch = header.dwPitchOrLinearSize;
+    if (!(header.dwFlags & DDSD_PITCH) || pixelFormat.compressed || pitch <= getImageSizeInBytes(pixelFormat, header.dwWidth, 1)) {
+        return readLayout()[0];
+    }
+    try {
+        return readLayout(pitch)[0];
+    } catch (error) {
+        if (!(error instanceof SurfaceBoundsError)) {
+            throw error;
+        }
+        // Retry the entire layout so no mip, cube face or array item inherits a padded offset.
+        // An exact fit distinguishes a packed file from most truncated padded files.
+        const [images, end] = readLayout();
+        if (end !== bufferLength) {
+            throw error;
+        }
+        return images;
     }
 }
 
@@ -130,10 +161,10 @@ function extractDxt10Header(dxt10HeaderArray: Int32Array): DDSHeaderDXT10 {
     };
 }
 
-function parseTexture(buffer: ArrayBuffer, offset: number, pixelFormat: PixelFormat, width: number, height: number, mipmapCount: number): [Surface[], number] {
+function parseTexture(buffer: ArrayBuffer, offset: number, pixelFormat: PixelFormat, width: number, height: number, mipmapCount: number, rowPitch?: number): [Surface[], number] {
     const result: Surface[] = [];
 
-    offset = pushSurface(result, buffer, offset, width, height, pixelFormat, "Main image");
+    offset = pushSurface(result, buffer, offset, width, height, pixelFormat, "Main image", rowPitch);
     for (let i = 0; i < mipmapCount; i++) {
         width = Math.max(1, Math.floor(width / 2));
         height = Math.max(1, Math.floor(height / 2));
@@ -143,13 +174,13 @@ function parseTexture(buffer: ArrayBuffer, offset: number, pixelFormat: PixelFor
     return [result, offset];
 }
 
-function parseCubeMap(buffer: ArrayBuffer, offset: number, pixelFormat: PixelFormat, width: number, height: number, cubeMaps: string[], mipmapCount: number): [Surface[], number] {
+function parseCubeMap(buffer: ArrayBuffer, offset: number, pixelFormat: PixelFormat, width: number, height: number, cubeMaps: string[], mipmapCount: number, rowPitch?: number): [Surface[], number] {
     const result: Surface[] = [];
 
     for (const cubeMap of cubeMaps) {
         let mipWidth = width;
         let mipHeight = height;
-        offset = pushSurface(result, buffer, offset, mipWidth, mipHeight, pixelFormat, cubeMap);
+        offset = pushSurface(result, buffer, offset, mipWidth, mipHeight, pixelFormat, cubeMap, rowPitch);
         for (let i = 0; i < mipmapCount; i++) {
             mipWidth = Math.max(1, Math.floor(mipWidth / 2));
             mipHeight = Math.max(1, Math.floor(mipHeight / 2));
@@ -160,11 +191,11 @@ function parseCubeMap(buffer: ArrayBuffer, offset: number, pixelFormat: PixelFor
     return [result, offset];
 }
 
-function parseVolumeTexture(buffer: ArrayBuffer, offset: number, pixelFormat: PixelFormat, width: number, height: number, depth: number, mipmapCount: number): [Surface[], number] {
+function parseVolumeTexture(buffer: ArrayBuffer, offset: number, pixelFormat: PixelFormat, width: number, height: number, depth: number, mipmapCount: number, rowPitch?: number): [Surface[], number] {
     const result: Surface[] = [];
 
     for (let i = 0; i < depth; i++) {
-        offset = pushSurface(result, buffer, offset, width, height, pixelFormat, `Main image depth #${i + 1}`);
+        offset = pushSurface(result, buffer, offset, width, height, pixelFormat, `Main image depth #${i + 1}`, rowPitch);
     }
 
     for (let i = 0; i < mipmapCount; i++) {
@@ -179,13 +210,13 @@ function parseVolumeTexture(buffer: ArrayBuffer, offset: number, pixelFormat: Pi
     return [result, offset];
 }
 
-function pushSurface(surfaces: Surface[], buffer: ArrayBuffer, offset: number, width: number, height: number, pixelFormat: PixelFormat, name: string): number {
-    const length = getImageSizeInBytes(pixelFormat, width, height);
+function pushSurface(surfaces: Surface[], buffer: ArrayBuffer, offset: number, width: number, height: number, pixelFormat: PixelFormat, name: string, rowPitch?: number): number {
+    const length = rowPitch === undefined ? getImageSizeInBytes(pixelFormat, width, height) : rowPitch * height;
     const end = offset + length;
     if (end > buffer.byteLength) {
-        throw new UserError(`Image ${name} (start ${offset}, end ${end}) exceeds buffer size ${buffer.byteLength}`);
+        throw new SurfaceBoundsError(`Image ${name} (start ${offset}, end ${end}) exceeds buffer size ${buffer.byteLength}`);
     }
 
-    surfaces.push(new Surface(buffer, offset, length, name, width, height, pixelFormat));
+    surfaces.push(new Surface(buffer, offset, length, name, width, height, pixelFormat, rowPitch));
     return end;
 }

@@ -1,5 +1,8 @@
 import * as assert from 'assert';
 import * as path from 'path';
+import * as fs from 'fs/promises';
+import * as os from 'os';
+import AdmZip = require('adm-zip');
 import Module = require('module');
 import type { Uri } from 'vscode';
 import type * as Perf from '../../src/util/perf';
@@ -32,12 +35,14 @@ function normalizeMockPath(value: string): string {
 }
 
 function createMockUri(value: string, fragment = '') {
+    const portablePath = value.replace(/\\/g, '/').replace(/^\.\//, '');
+    const uri = portablePath.startsWith('server.hoi4installpath:') ? portablePath : 'file:///' + value;
     return {
         fsPath: value,
         path: value,
         scheme: 'file',
         fragment,
-        toString: () => `file:///${value}${fragment ? '#' + fragment : ''}`,
+        toString: () => uri + (fragment ? '#' + fragment : ''),
         with: (change: { fragment: string }) => createMockUri(value, change.fragment),
     };
 }
@@ -54,7 +59,7 @@ nodeModule._load = function(request: string, parent: NodeModule | undefined, isM
                     const fsPath = value.startsWith('file:///') ? value.slice('file:///'.length) : value;
                     return {
                         fsPath,
-                        path: fsPath,
+                        path: fsPath.replace(/^server\.hoi4installpath:/, ''),
                         scheme: value.match(/^([^:]+):/)?.[1] ?? 'file',
                         toString: () => value,
                     };
@@ -479,6 +484,71 @@ describe('fileloader mod root helpers', () => {
         assert.deepStrictEqual(oldResult, ['old.txt']);
         assert.deepStrictEqual(newResult, ['new.txt']);
         assert.strictEqual(mockDirectoryReadCounts.get(normalizedPath), 2);
+    });
+
+    it('reads and lists integrated ZIPs and loose files after the DLC discovery cache is cleared', async () => {
+        const install = 'server.hoi4installpath:/';
+        const root = path.join(install, 'integrated_dlc');
+        const zipped = path.join(root, 'dlc001');
+        const loose = path.join(root, 'dlc002');
+        const relative = 'common/shared.txt';
+        const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'hoi4-integrated-'));
+        try {
+            mockConfigurationInstallPath = directory;
+            mockConfigurationLoadDlcContents = true;
+            assert.deepStrictEqual(await listFilesFromModOrHOI4('common'), []);
+            mockDirectoryEntries.set(normalizeMockPath(root), [['dlc001', 2], ['dlc002', 2]]);
+            mockDirectoryEntries.set(normalizeMockPath(zipped), [['pack.zip', 1]]);
+            mockDirectoryEntries.set(normalizeMockPath(path.join(loose, 'common')), [['loose.txt', 1], ['shared.txt', 1]]);
+            for (const dir of [root, zipped, loose, path.join(loose, 'common')]) {
+                mockDirectories.add(normalizeMockPath(dir));
+            }
+            for (const file of [path.join(zipped, 'pack.zip'), path.join(loose, relative), path.join(loose, 'common/loose.txt')]) {
+                mockFiles.add(normalizeMockPath(file));
+            }
+            const archive = new AdmZip();
+            archive.addFile(relative, Buffer.from('archived'));
+            archive.addFile('common/nested/zip.txt', Buffer.from('nested'));
+            const diskFolder = path.join(directory, 'integrated_dlc', 'dlc001');
+            await fs.mkdir(diskFolder, { recursive: true });
+            await fs.writeFile(path.join(diskFolder, 'pack.zip'), archive.toBuffer());
+            clearDlcZipCache();
+
+            assert.deepStrictEqual((await listFilesFromModOrHOI4('common', { recursively: true })).sort(),
+                ['loose.txt', 'nested/zip.txt', 'shared.txt']);
+            assert.strictEqual((await readFileFromModOrHOI4(relative))[0].toString(), 'archived');
+            assert.strictEqual((await getFilePathFromModOrHOI4('common/loose.txt'))?.fsPath, path.join(loose, 'common/loose.txt'));
+            const mod = path.join('C:', 'workspace');
+            mockWorkspaceFolders.push({ uri: createMockUri(mod) });
+            mockFiles.add(normalizeMockPath(path.join(mod, relative)));
+            assert.strictEqual((await getFilePathFromModOrHOI4(relative))?.fsPath, path.join(mod, relative));
+            assert.strictEqual(await getFilePathFromModOrHOI4('common/loose.txt', { dlc: false }), undefined);
+        } finally {
+            await fs.rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('merges both loose DLC roots in order and respects a selected mod replace_path', async () => {
+        mockConfigurationLoadDlcContents = true;
+        const install = 'server.hoi4installpath:/';
+        for (const name of ['dlc', 'integrated_dlc']) {
+            const root = path.join(install, name);
+            const folder = path.join(root, 'dlc001', 'common');
+            mockDirectories.add(normalizeMockPath(root));
+            mockDirectories.add(normalizeMockPath(folder));
+            mockDirectoryEntries.set(normalizeMockPath(root), [['dlc001', 2]]);
+            mockDirectoryEntries.set(normalizeMockPath(folder), [['shared.txt', 1], [name + '.txt', 1]]);
+            mockFiles.add(normalizeMockPath(path.join(folder, 'shared.txt')));
+        }
+        assert.deepStrictEqual(await listFilesFromModOrHOI4('common'), ['shared.txt', 'dlc.txt', 'integrated_dlc.txt']);
+        const resolved = await getFilePathFromModOrHOI4('common/shared.txt');
+        assert.strictEqual(resolved?.fsPath, path.join(install, 'dlc/dlc001/common/shared.txt'));
+
+        mockConfigurationModFile = path.join('C:', 'mod', 'replacement.mod');
+        mockFiles.add(normalizeMockPath(mockConfigurationModFile));
+        mockReadContents.set(normalizeMockPath(mockConfigurationModFile), 'replace_path = "common"');
+        assert.strictEqual(await getFilePathFromModOrHOI4('common/shared.txt'), undefined);
+        assert.deepStrictEqual(await listFilesFromModOrHOI4('common'), []);
     });
 
     it('prefers DLC files over base files and isolates dlc:false reads', async () => {

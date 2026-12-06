@@ -13,7 +13,9 @@ import { applyNav, badge } from "./util/card";
 import { FilterControl, gateToggle, readFilterList, toggleBinder } from "./util/toolbar";
 import { feLocalize } from "./util/i18n";
 import { wireUpdateBody } from "./util/updatebody";
-import {
+import { hasDecisionConditions } from "../src/previewdef/decision/payload";
+import type { ConditionComplexExpr } from "../src/hoiformat/condition";
+import type {
 	DecisionGraphCategoryNode,
 	DecisionGraphDecisionNode,
 	DecisionGraphEdge,
@@ -159,13 +161,7 @@ function matchesFilter(
 		case "modifiers":
 			return node.modifiers.length > 0;
 		case "conditions":
-			return (
-				node.hasAllowed ||
-				node.hasAvailable ||
-				node.hasVisible ||
-				node.hasActivation ||
-				node.hasCancelTrigger
-			);
+			return hasDecisionConditions(node);
 		case "scriptedgui":
 			// A decision is never itself a custom GUI; the filter is about the tab it sits in, and
 			// that is answered by keeping the category, below.
@@ -195,13 +191,7 @@ export function filteredGraph(
 		if (node.kind !== "decision") {
 			continue;
 		}
-		// With only `scriptedgui` selected, no decision filter is in force, so the decisions of a
-		// kept category all stay: the reader asked which tabs have a custom GUI, not which buttons.
-		const matches =
-			decisionFiltersOnly.length === 0
-				? wantsGui
-				: decisionFiltersOnly.some((f) => matchesFilter(node, f, linked));
-		if (matches) {
+		if (decisionFiltersOnly.some((f) => matchesFilter(node, f, linked))) {
 			keptDecisions.add(node.id);
 		}
 	}
@@ -465,7 +455,7 @@ function buildGuiFrame(html: string): HTMLDivElement {
 	return frame;
 }
 
-function buildDecisionCard(node: DecisionGraphDecisionNode): HTMLDivElement {
+export function buildDecisionCard(node: DecisionGraphDecisionNode): HTMLDivElement {
 	const card = document.createElement("div");
 	card.className = "ev-card " + (node.isMission ? "dec-card-mission" : "dec-card-decision");
 	head(card, node, [node.isMission ? "mission" : "decision"]);
@@ -555,11 +545,13 @@ function buildDecisionCard(node: DecisionGraphDecisionNode): HTMLDivElement {
 	}
 
 	if (showConditions) {
-		const blocks: [boolean, unknown, string][] = [
+		const blocks: [boolean, ConditionComplexExpr, string][] = [
 			[node.hasActivation, node.activation, feLocalize("decisiontree.activation", "Activation")],
 			[node.hasAllowed, node.allowed, feLocalize("decisiontree.allowed", "Allowed")],
 			[node.hasAvailable, node.available, feLocalize("decisiontree.available", "Available")],
 			[node.hasVisible, node.visible, feLocalize("decisiontree.visible", "Visible")],
+			[node.hasTargetRootTrigger, node.targetRootTrigger, feLocalize("decisiontree.targetroottrigger", "Decision-taker condition")],
+			[node.hasTargetTrigger, node.targetTrigger, feLocalize("decisiontree.targettrigger", "Target condition")],
 			[
 				node.hasCancelTrigger,
 				node.cancelTrigger,
@@ -568,7 +560,7 @@ function buildDecisionCard(node: DecisionGraphDecisionNode): HTMLDivElement {
 		];
 		for (const [has, condition, label] of blocks) {
 			if (has) {
-				card.appendChild(conditionPanel(condition as never, label));
+				card.appendChild(conditionPanel(condition, label));
 			}
 		}
 	}
@@ -818,7 +810,7 @@ function applyToolbarFlags(): void {
 		false,
 	);
 	filters = filterControl.gate(
-		(filter) => flags[filterAvailability[filter]],
+		(filter) => flags[filterAvailability[filter]] || (filter === "scriptedgui" && flags.hasUnresolvedScriptedGui),
 		readFilters(state.decisionFilters),
 	);
 }

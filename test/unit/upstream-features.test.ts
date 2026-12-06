@@ -1,5 +1,7 @@
 import * as assert from 'assert';
 import Module = require('module');
+import { buildSync } from 'esbuild';
+import * as vm from 'vm';
 import { parseHoi4File } from '../../src/hoiformat/hoiparser';
 import { convertNodeToJson } from '../../src/hoiformat/schema';
 import { guiFileSchema, GuiFile } from '../../src/hoiformat/gui';
@@ -39,6 +41,136 @@ const shared = { vscode, telemetry: { sendEvent: () => undefined }, context: { c
     debug: { error: () => undefined, debug: () => undefined } };
 
 describe('imported preview features', () => {
+    it('labels calls with their enclosing blocks, weight and combined delay on the final graph', async () => {
+        await isolated({ ...shared, imagecache: {}, featureflags: { isLocalisationIndexEnabled: () => false } }, async () => {
+            const { getEvents } = require('../../src/previewdef/event/schema') as typeof import('../../src/previewdef/event/schema');
+            const { eventsToGraph, buildEventGraphPayload } = require('../../src/previewdef/event/graph') as typeof import('../../src/previewdef/event/graph');
+            const events = getEvents(parseHoi4File(`add_namespace = a country_event = { id = a.1
+                immediate = { while = { limit = { tag = GER } random = { chance = 15
+                    random_list = { chance_var = { country_event = { id = a.2 months = 1 days = 3 hours = 4 } } }
+                } } }
+            } country_event = { id = a.2 }`), 'events/sample.txt');
+            const byId = Object.fromEntries(events.eventItemsByNamespace.a.map(event => [event.id, event]));
+            const payload = await buildEventGraphPayload(eventsToGraph(byId, ['a']),
+                { events, mainNamespaces: ['a'], gfxFiles: [], localizationDict: {} }, new StyleTable());
+            const edges = payload.edges.filter(edge => !edge.structural);
+            assert.strictEqual(edges.length, 1);
+            const bundle = buildSync({ entryPoints: ['webviewsrc/eventtree.ts'], bundle: true, write: false, format: 'cjs' });
+            const module = { exports: {} as typeof import('../../webviewsrc/eventtree') };
+            vm.runInNewContext(bundle.outputFiles[0].text, { module, window: { __i18ntable: {}, addEventListener() {} },
+                acquireVsCodeApi: () => ({ getState: () => ({}) }), document: { addEventListener() {} } });
+            const label = module.exports.chipTextFor(edges[0], true);
+            for (const text of ['while', 'random (chance = 15)', 'weight chance_var', '33 day(s)', '4 hour(s)', 'tag = GER']) {
+                assert.ok(label.includes(text), label);
+            }
+        });
+    });
+
+    it('binds imported GUI navigation and toggles to the defining window', async () => {
+        await isolated({ ...shared, imagecache: {} }, async () => {
+            const { renderGuiFile } = require('../../src/previewdef/gui/contentbuilder') as typeof import('../../src/previewdef/gui/contentbuilder');
+            const { followsGuiToggle, restoreGuiVisibilities } = require('../../src/previewdef/gui/hierarchy') as typeof import('../../src/previewdef/gui/hierarchy');
+            const gui = (children: string) => convertNodeToJson<GuiFile>(parseHoi4File(
+                'guiTypes = { windowType = { name = root ' + children + ' } }'), guiFileSchema);
+            const imported = gui('windowType = { name = panel windowType = { name = nested } } windowType = { name = panel_extra }');
+            const result = { gfxFiles: [], guiFiles: [{ file: 'interface/import.gui', data: imported }, { file: 'main.gui', data: gui('') }] };
+            const markup = await renderGuiFile({ file: 'main.gui', load: async () => ({ result }) } as any, { toString: () => 'main.gui' } as any, {} as any);
+            assert.match(markup, /data-gui-source="interface\/import\.gui"/);
+            const payload = JSON.parse(markup.match(/window\.containerWindowToggles = (.*?);<\/script>/)![1]);
+            const [panel, nested, sibling] = payload.containerwindow_root.items;
+            for (const item of [panel, nested, sibling]) { assert.ok(markup.includes('id="' + item.target + '"')); }
+            const restored = restoreGuiVisibilities([panel, nested, sibling], { toggleContainerWindow_panel: false });
+            assert.strictEqual(restored[panel.id], false);
+            assert.strictEqual(restored[sibling.id], true);
+            assert.ok(followsGuiToggle(nested, panel, false));
+            assert.ok(followsGuiToggle(panel, nested, true));
+            assert.ok(!followsGuiToggle(sibling, panel, false));
+            assert.ok(!followsGuiToggle(panel, sibling, true));
+            assert.strictEqual(Object.keys(payload).length, 2);
+        });
+    });
+    it('loads indexed decision sprites, explicit GFX and the vanilla fallback', async () => {
+        await isolated({ ...shared,
+            fileloader: { listFilesFromModOrHOI4: async () => [] },
+            guiwindowindex: { loadContainerWindows: async () => ({ windows: {}, dependencies: [], gfxFiles: [] }) },
+            modifiers: { loadModifierDefinitions: async () => ({}) },
+            gfxindex: { getGfxContainerFiles: async (names: string[]) => {
+                assert.deepStrictEqual(names, ['GFX_decision_mod_icon']);
+                return ['interface/custom_pack.gfx'];
+            } },
+        }, async () => {
+            const { DecisionsLoader } = require('../../src/previewdef/decision/loader') as typeof import('../../src/previewdef/decision/loader');
+            const { LoaderSession } = require('../../src/util/loader/loader') as typeof import('../../src/util/loader/loader');
+            const loader = new DecisionsLoader('common/decisions/test.txt', async () =>
+                '#!gfx:interface/manual.gfx\ncat = { choice = { icon = mod_icon } }');
+            const loaded = await loader.load(new LoaderSession(true));
+            assert.deepStrictEqual(loaded.result.gfxFiles, ['interface/manual.gfx', 'interface/custom_pack.gfx', 'interface/decisions.gfx']);
+            for (const file of loaded.result.gfxFiles) { assert.ok(loaded.dependencies.includes(file)); }
+        });
+    });
+
+    it('uses the vanilla idea placeholder only for an unresolved declared picture', async () => {
+        const fallbackReads: string[] = [];
+        const image = { width: 20, height: 24, uri: 'custom' };
+        await isolated({ ...shared,
+            localise: { localise: async (key: string) => ({ key, text: key }) },
+            imagecache: {
+                getSpriteByGfxName: async (name: string) => name === 'GFX_idea_custom' ? { image } : undefined,
+                getImageByPath: async (file: string) => { fallbackReads.push(file); return { ...image, width: 16 }; },
+            },
+        }, async () => {
+            const { getIdeasFromFile } = require('../../src/previewdef/idea/schema') as typeof import('../../src/previewdef/idea/schema');
+            const { buildIdeaPreviewPayload } = require('../../src/previewdef/idea/build') as typeof import('../../src/previewdef/idea/build');
+            const ideas = getIdeasFromFile(parseHoi4File('ideas = { country = { a = { picture = custom } b = { picture = missing } c = { } } }'), 'ideas.txt');
+            const result = await buildIdeaPreviewPayload({ ideas, swaps: [], swapsUnavailable: false, modifierDefinitions: {}, gfxFiles: [] }, new StyleTable());
+            assert.deepStrictEqual(result.cards.map(card => card.icon?.width), [20, 16, undefined]);
+            assert.deepStrictEqual(fallbackReads, ['gfx/interface/ideas/idea_PLACEHOLDER.dds']);
+        });
+    });
+
+    it('carries both target conditions from script to cards and filters only matching categories', async () => {
+        await isolated({ ...shared, imagecache: {}, localise: { localise: async (key: string) => ({ key, text: key }) },
+            featureflags: { isLocalisationIndexEnabled: () => false } }, async () => {
+            const { getDecisionsFromFile } = require('../../src/previewdef/decision/schema') as typeof import('../../src/previewdef/decision/schema');
+            const { buildDecisionGraphPayload } = require('../../src/previewdef/decision/graph') as typeof import('../../src/previewdef/decision/graph');
+            const { getDecisionCategoriesFromFile, categoriesByName } = require('../../src/previewdef/decision/categories') as typeof import('../../src/previewdef/decision/categories');
+            const decisions = getDecisionsFromFile(parseHoi4File(
+                'gui = { root = { target_root_trigger = { tag = GER } } empty = {} } plain = { target = { target_trigger = { tag = FRA } } }'), 'decisions.txt');
+            const categories = categoriesByName(getDecisionCategoriesFromFile(parseHoi4File('gui = { scripted_gui = window }'), 'categories.txt'));
+            const payload = await buildDecisionGraphPayload({ decisions, categories, scriptedGuis: {}, guiWindows: {},
+                modifierDefinitions: {}, gfxFiles: [] }, new StyleTable());
+            assert.ok(payload.toolbarFlags.hasConditions);
+
+            const bundle = buildSync({ entryPoints: ['webviewsrc/decisiontree.ts'], bundle: true,
+                write: false, platform: 'browser', format: 'cjs' }).outputFiles[0].text;
+            const module = { exports: {} };
+            class Element {
+                public children: Element[] = [];
+                public textContent = '';
+                public classList = { add: () => undefined };
+                public setAttribute(): void {}
+                public appendChild(child: Element): void { this.children.push(child); }
+                public text(): string { return [this.textContent, ...this.children.map(child => child.text())].join(' '); }
+            }
+            vm.runInNewContext(bundle, { module, exports: module.exports, window: Object.assign(new EventTarget(), { __i18ntable: {} }),
+                document: { createElement: () => new Element(), createTextNode: (textContent: string) => Object.assign(new Element(), { textContent }) },
+                console, acquireVsCodeApi: () => ({ getState: () => ({}) }) });
+            const { filteredGraph, buildDecisionCard } = module.exports as typeof import('../../webviewsrc/decisiontree');
+            const ids = (filters: Parameters<typeof filteredGraph>[1]) => Array.from(filteredGraph(payload, filters).nodes, n => n.id);
+            assert.deepStrictEqual(ids(['conditions']), ['c:gui', 'd:root', 'c:plain', 'd:target']);
+            assert.deepStrictEqual(ids(['scriptedgui']), ['c:gui', 'd:root', 'd:empty']);
+            assert.deepStrictEqual(ids(['conditions', 'scriptedgui']), ids(['conditions']));
+            for (const node of payload.nodes) {
+                if (node.kind !== 'decision') { continue; }
+                const text = (buildDecisionCard(node) as unknown as Element).text();
+                assert.strictEqual(text.includes('Decision-taker condition'), node.decisionId === 'root');
+                assert.strictEqual(text.includes('tag = GER'), node.decisionId === 'root');
+                assert.strictEqual(text.includes('Target condition'), node.decisionId === 'target');
+                assert.strictEqual(text.includes('tag = FRA'), node.decisionId === 'target');
+            }
+        });
+    });
+
     it('persists warm indexes, separates mod namespaces and rejects stale or damaged snapshots', async () => {
         const files = new Map<string, Uint8Array>();
         let mod = 'one.mod'; let source = 'first'; let dirty = false; let builds = 0; let renames = 0;
