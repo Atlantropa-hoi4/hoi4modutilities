@@ -1,64 +1,68 @@
 import * as assert from 'assert';
-import {
-    applyFocusFileToIndex,
-    createEmptyFocusIndexState,
-    findFileByFocusKeyInIndex,
-    findFileByFocusKeyInLayeredIndexes,
-    removeFocusFileFromIndex,
-} from '../../src/util/sharedFocusIndexState';
+import { findIndexedFile, ScriptIndexState } from '../../src/util/scriptIndexState';
 
-describe('shared focus index helpers', () => {
-    it('stores reverse focus id lookups per file', () => {
-        const index = createEmptyFocusIndexState();
-
-        applyFocusFileToIndex(index, 'common/national_focus/a.txt', ['FOCUS_A', 'FOCUS_B']);
-
-        assert.deepStrictEqual(index.byFile['common/national_focus/a.txt'], ['FOCUS_A', 'FOCUS_B']);
-        assert.strictEqual(findFileByFocusKeyInIndex(index, 'FOCUS_A'), 'common/national_focus/a.txt');
-        assert.strictEqual(findFileByFocusKeyInIndex(index, 'FOCUS_B'), 'common/national_focus/a.txt');
+describe('shared focus and sprite indexes', () => {
+    it('retains the original name order when edits do not change IDs', () => {
+        const index = new ScriptIndexState('first', [
+            { file: 'a.txt', entries: ['A', 'B'] },
+            { file: 'b.txt', entries: ['C'] },
+        ]);
+        index.replace('a.txt', ['A', 'B']);
+        assert.deepStrictEqual([...index.names()], ['A', 'B', 'C']);
     });
 
-    it('replaces previous file entries without leaving stale reverse mappings behind', () => {
-        const index = createEmptyFocusIndexState();
-
-        applyFocusFileToIndex(index, 'common/national_focus/a.txt', ['FOCUS_A', 'FOCUS_B']);
-        applyFocusFileToIndex(index, 'common/national_focus/a.txt', ['FOCUS_B', 'FOCUS_C']);
-
-        assert.strictEqual(findFileByFocusKeyInIndex(index, 'FOCUS_A'), undefined);
-        assert.strictEqual(findFileByFocusKeyInIndex(index, 'FOCUS_B'), 'common/national_focus/a.txt');
-        assert.strictEqual(findFileByFocusKeyInIndex(index, 'FOCUS_C'), 'common/national_focus/a.txt');
+    it('replaces previous entries without leaving stale or repeated reverse mappings', () => {
+        const index = new ScriptIndexState('first');
+        index.replace('a.txt', ['FOCUS_A', 'FOCUS_B', 'FOCUS_A']);
+        assert.strictEqual(index.get('FOCUS_A'), 'a.txt');
+        assert.strictEqual(index.get('FOCUS_B'), 'a.txt');
+        index.replace('a.txt', ['FOCUS_B', 'FOCUS_C']);
+        assert.strictEqual(index.get('FOCUS_A'), undefined);
+        assert.deepStrictEqual([...index.names()], ['FOCUS_B', 'FOCUS_C']);
     });
 
-    it('keeps other files visible when one file is removed from a shared id', () => {
-        const index = createEmptyFocusIndexState();
+    for (const precedence of ['first', 'last'] as const) {
+        it(`keeps the ${precedence} definition stable through edits, deletion and recreation`, () => {
+            const index = new ScriptIndexState(precedence, [
+                { file: 'a', entries: ['shared'] },
+                { file: 'b', entries: ['shared'] },
+                { file: 'c', entries: ['shared'] },
+            ]);
+            const preferred = precedence === 'first' ? 'a' : 'c';
+            const other = precedence === 'first' ? 'c' : 'a';
+            assert.strictEqual(index.get('shared'), preferred);
+            index.replace(other, ['shared', 'added']);
+            index.replace(preferred, ['shared', 'new']);
+            assert.strictEqual(index.get('shared'), preferred);
+            index.replace(preferred, []);
+            assert.strictEqual(index.get('shared'), 'b');
+            assert.strictEqual(index.get('new'), undefined);
+            index.replace(preferred, ['shared']);
+            assert.strictEqual(index.get('shared'), preferred);
+            assert.strictEqual(index.get('added'), other);
+        });
+    }
 
-        applyFocusFileToIndex(index, 'common/national_focus/a.txt', ['FOCUS_SHARED']);
-        applyFocusFileToIndex(index, 'common/national_focus/b.txt', ['FOCUS_SHARED']);
-        removeFocusFileFromIndex(index, 'common/national_focus/a.txt');
-
-        assert.strictEqual(findFileByFocusKeyInIndex(index, 'FOCUS_SHARED'), 'common/national_focus/b.txt');
-        assert.strictEqual(index.byFile['common/national_focus/a.txt'], undefined);
+    it('accepts script names that also exist on Object.prototype', () => {
+        const index = new ScriptIndexState('last');
+        assert.strictEqual(index.get('constructor'), undefined);
+        index.replace('a.gfx', ['__proto__', 'constructor', 'toString']);
+        assert.strictEqual(index.get('__proto__'), 'a.gfx');
+        assert.strictEqual(index.get('constructor'), 'a.gfx');
+        index.replace('a.gfx', []);
+        assert.deepStrictEqual([...index.names()], []);
     });
 
     it('resolves workspace, DLC, and base-game indexes in layer order', () => {
-        const workspaceIndex = createEmptyFocusIndexState();
-        const dlcIndex = createEmptyFocusIndexState();
-        const baseIndex = createEmptyFocusIndexState();
-        applyFocusFileToIndex(baseIndex, 'common/national_focus/base.txt', ['BASE_ONLY', 'SHARED']);
-        applyFocusFileToIndex(dlcIndex, 'common/national_focus/dlc.txt', ['DLC_ONLY', 'SHARED']);
-        applyFocusFileToIndex(workspaceIndex, 'common/national_focus/mod.txt', ['SHARED']);
-
-        assert.strictEqual(
-            findFileByFocusKeyInLayeredIndexes([workspaceIndex, dlcIndex, baseIndex], 'SHARED'),
-            'common/national_focus/mod.txt',
-        );
-        assert.strictEqual(
-            findFileByFocusKeyInLayeredIndexes([workspaceIndex, dlcIndex, baseIndex], 'DLC_ONLY'),
-            'common/national_focus/dlc.txt',
-        );
-        assert.strictEqual(
-            findFileByFocusKeyInLayeredIndexes([workspaceIndex, dlcIndex, baseIndex], 'BASE_ONLY'),
-            'common/national_focus/base.txt',
-        );
+        const workspace = new ScriptIndexState('first');
+        const dlc = new ScriptIndexState('first');
+        const base = new ScriptIndexState('first');
+        base.replace('base.txt', ['BASE_ONLY', 'SHARED']);
+        dlc.replace('dlc.txt', ['DLC_ONLY', 'SHARED']);
+        workspace.replace('mod.txt', ['SHARED']);
+        assert.strictEqual(findIndexedFile('SHARED', workspace, dlc, base), 'mod.txt');
+        assert.strictEqual(findIndexedFile('DLC_ONLY', workspace, dlc, base), 'dlc.txt');
+        assert.strictEqual(findIndexedFile('BASE_ONLY', workspace, dlc, base), 'base.txt');
+        assert.strictEqual(findIndexedFile('SHARED', undefined, dlc, base), undefined);
     });
 });

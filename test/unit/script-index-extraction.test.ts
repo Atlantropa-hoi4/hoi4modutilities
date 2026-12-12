@@ -9,7 +9,7 @@ import { RustComputeService, registerRustCompute } from '../../src/util/compute/
 import type { ScriptIndexInput } from '../../src/util/compute/protocol';
 import type { extractFocusIds as FocusIdExtractor } from '../../src/previewdef/focustree/focustreeschematypes';
 import type { extractScriptIndex as ScriptIndexExtractor } from '../../src/util/compute/indexextraction';
-import { applyFocusFileToIndex, createEmptyFocusIndexState, findFileByFocusKeyInLayeredIndexes } from '../../src/util/sharedFocusIndexState';
+import { findIndexedFile, ScriptIndexState } from '../../src/util/scriptIndexState';
 import { readFixture } from '../testUtils';
 
 const root = path.resolve(__dirname, '../../..');
@@ -112,19 +112,19 @@ describe('shipped Rust script index extraction', function() {
     });
 
     it('indexes extracted IDs with workspace/DLC/base precedence and replacement semantics', () => {
-        const layers = [createEmptyFocusIndexState(), createEmptyFocusIndexState(), createEmptyFocusIndexState()];
+        const layers = [new ScriptIndexState('first'), new ScriptIndexState('first'), new ScriptIndexState('first')];
         for (const [index, file, source] of [
             [2, 'base.txt', 'shared_focus = { id = SHARED } joint_focus = { id = BASE_ONLY }'],
             [1, 'dlc.txt', 'joint_focus = { id = SHARED } shared_focus = { id = DLC_ONLY }'],
             [0, 'mod.txt', 'shared_focus = { id = SHARED } focus_tree = { focus = { id = BASE_ONLY } }'],
         ] as const) {
-            applyFocusFileToIndex(layers[index], file, wasm.compute({ kind: 'focus-index', bytes: Buffer.from(source) }).entries);
+            layers[index].replace(file, wasm.compute({ kind: 'focus-index', bytes: Buffer.from(source) }).entries);
         }
-        assert.strictEqual(findFileByFocusKeyInLayeredIndexes(layers, 'SHARED'), 'mod.txt');
-        assert.strictEqual(findFileByFocusKeyInLayeredIndexes(layers, 'DLC_ONLY'), 'dlc.txt');
-        assert.strictEqual(findFileByFocusKeyInLayeredIndexes(layers, 'BASE_ONLY'), 'base.txt');
-        applyFocusFileToIndex(layers[0], 'mod.txt', wasm.compute({ kind: 'focus-index', bytes: Buffer.from('shared_focus = { id = REPLACED }') }).entries);
-        assert.strictEqual(findFileByFocusKeyInLayeredIndexes(layers, 'SHARED'), 'dlc.txt');
+        assert.strictEqual(findIndexedFile('SHARED', ...layers), 'mod.txt');
+        assert.strictEqual(findIndexedFile('DLC_ONLY', ...layers), 'dlc.txt');
+        assert.strictEqual(findIndexedFile('BASE_ONLY', ...layers), 'base.txt');
+        layers[0].replace('mod.txt', wasm.compute({ kind: 'focus-index', bytes: Buffer.from('shared_focus = { id = REPLACED }') }).entries);
+        assert.strictEqual(findIndexedFile('SHARED', ...layers), 'dlc.txt');
     });
 
     it('bounds queued script work and rejects pre-aborted reads without publishing an index', async () => {

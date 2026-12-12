@@ -116,9 +116,9 @@ nodeModule._load = function(request: string, parent: NodeModule | undefined, isM
         || request.endsWith('/gfxindex')
         || request === '../../util/gfxindex') {
         return {
-            getGfxContainerFile: async (gfxName: string) => {
-                gfxIndexLookups.push(gfxName);
-                return gfxName === 'GFX_LOCAL' ? indexedGfxFile : gfxName === 'GFX_SECOND' ? 'interface/second_icons.gfx' : undefined;
+            getGfxContainerFilesByName: async (names: string[]) => {
+                gfxIndexLookups.push(...names);
+                return new Map([['GFX_LOCAL', indexedGfxFile], ['GFX_SECOND', 'interface/second_icons.gfx']]);
             },
         };
     }
@@ -133,7 +133,7 @@ nodeModule._load = function(request: string, parent: NodeModule | undefined, isM
                 unresolvedIconNames: [],
                 textureExpiryByIconName: {},
             }),
-            resolveFocusIconGfxAssets: async (iconNames: string[], resolver: { resolveIndexedFile: (gfxName: string) => Promise<string | undefined> }) => {
+            resolveFocusIconGfxAssets: async (iconNames: string[], resolver: { resolveIndexedFiles: (names: string[]) => Promise<ReadonlyMap<string, string>> }) => {
                 focusIconResolutionCalls.push([...iconNames]);
                 focusIconFallbackLimits.push((resolver as { fallbackScanLimit?: number }).fallbackScanLimit);
                 const barrier = iconResolutionBarrier;
@@ -142,8 +142,9 @@ nodeModule._load = function(request: string, parent: NodeModule | undefined, isM
                     await barrier.released;
                 }
                 const gfxFileByIconName: Record<string, string> = {};
+                const indexedFiles = await resolver.resolveIndexedFiles(iconNames);
                 for (const iconName of iconNames) {
-                    const gfxFile = await resolver.resolveIndexedFile(iconName);
+                    const gfxFile = indexedFiles.get(iconName);
                     if (gfxFile) {
                         gfxFileByIconName[iconName] = gfxFile;
                     }

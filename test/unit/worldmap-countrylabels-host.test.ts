@@ -39,7 +39,6 @@ async function withMocks(mocks: Record<string, unknown>, run: () => Promise<void
 interface LabelController {
     loadGeneration: number;
     cachedWorldMap: WorldMapData;
-    worldMapDependencies?: string[];
     reloadChangedDependencies(): void;
     sendCountryLabels(message: RequestCountryLabelsMessage): Promise<void>;
 }
@@ -68,7 +67,6 @@ describe('world map lazy country-label sources', () => {
             internals.cachedWorldMap = { width: 1, height: 1 } as WorldMapData;
             internals.reloadChangedDependencies = () => { reloads++; };
             const request = internals.sendCountryLabels({ command: 'requestcountrylabels', loadGeneration: 1, requestId: 1 });
-            assert.ok(internals.worldMapDependencies?.includes('history/countries/*'));
             controller.onDocumentChange({ path: '/mod/history/countries/nested/AAA - Country.txt',
                 toString: () => 'file:///mod/history/countries/nested/AAA - Country.txt' } as Uri);
             assert.strictEqual(reloads, 1);
@@ -79,6 +77,8 @@ describe('world map lazy country-label sources', () => {
             assert.strictEqual(calls, 2, 'a cancelled source revision must not poison the next label request');
             assert.strictEqual(posted[0]?.command, 'countrylabels');
             assert.strictEqual(posted[0]?.command === 'countrylabels' && posted[0].requestId, 2);
+            controller.onDocumentChange({ path: '/mod/interface/nested/font.gui' } as Uri);
+            assert.strictEqual(reloads, 2, 'recursive interface dependencies remain active after loading');
         });
     });
 
@@ -90,12 +90,74 @@ describe('world map lazy country-label sources', () => {
         await withMocks({ fileloader: {
             listFilesFromModOrHOI4: async () => Object.keys(files).map(file => file.slice('history/countries/'.length)),
             readFileFromModOrHOI4: async (file: string) => [Buffer.from(files[file])],
-        }, localisationIndex: { getLocalisedTextQuickIfReady: (key: string) => ({ AAA_neutrality: 'Mod name', AAA_democratic: 'Base name' } as Record<string, string>)[key] },
+        }, localisationIndex: { createLocalisedTextQuickIfReadyResolver: () =>
+            (key: string) => ({ AAA_neutrality: 'Mod name', AAA_democratic: 'Base name' } as Record<string, string>)[key] },
         mapfont: { loadMapFont: async () => ({ result: undefined, dependencies: [], warnings: [] }) } }, async () => {
             const { loadCountryLabelsData } = require('../../src/previewdef/worldmap/loader/countrylabels') as typeof import('../../src/previewdef/worldmap/loader/countrylabels');
             const country = { tag: 'AAA', localisedName: undefined, color: 0, file: 'common/countries/AAA.txt' };
             const result = await loadCountryLabelsData([country], [], { throwIfCancelled() {} } as unknown as LoaderSession);
             assert.strictEqual(resolveCountryName(country, result.result, []), 'Mod name');
+        });
+    });
+
+    it('loads nested histories in file order and resolves shared labels once per batch', async () => {
+        const files: Record<string, string> = {
+            'history/countries/sub/AAA - first.txt': 'set_cosmetic_tag = SHARED',
+            'history/countries/AAA - fallback.txt': 'set_cosmetic_tag = OTHER',
+            'history/countries/BBB.txt': 'set_cosmetic_tag = SHARED',
+            'history/countries/DDD.txt': 'set_autonomy = { target = CCC autonomous_state = autonomy_dominion }',
+        };
+        const translations: Record<string, string> = { SHARED: 'Shared name', CCC_DDD_autonomy_dominion: 'Dominion' };
+        let batches = 0;
+        const seen: string[] = [];
+        await withMocks({
+            fileloader: {
+                listFilesFromModOrHOI4: async (folder: string, options: { recursively: boolean }) => {
+                    assert.strictEqual(options.recursively, true);
+                    return Object.keys(files).map(file => file.slice(folder.length + 1));
+                },
+                readFileFromModOrHOI4: async (file: string) => {
+                    if (file.includes('/sub/')) { await new Promise(resolve => setImmediate(resolve)); }
+                    return [Buffer.from(files[file])];
+                },
+            },
+            localisationIndex: { createLocalisedTextQuickIfReadyResolver: () => {
+                batches++;
+                return (key: string) => { seen.push(key); return translations[key]; };
+            } },
+            mapfont: { loadMapFont: async () => ({ dependencies: [], warnings: [] }) },
+        }, async () => {
+            const { loadCountryLabelsData } = require('../../src/previewdef/worldmap/loader/countrylabels') as typeof import('../../src/previewdef/worldmap/loader/countrylabels');
+            const countries = ['AAA', 'BBB', 'CCC'].map(tag => ({ tag, localisedName: undefined, color: 0, file: tag + '.txt' }));
+            const { result } = await loadCountryLabelsData(countries, [], { throwIfCancelled() {} } as unknown as LoaderSession);
+            assert.deepStrictEqual(countries.map(country => resolveCountryName(country, result, [])), ['Shared name', 'Shared name', 'Dominion']);
+            assert.strictEqual(batches, 1);
+            assert.strictEqual(new Set(seen).size, seen.length);
+            assert.ok(!seen.includes('OTHER'));
+        });
+    });
+
+    it('uses one language configuration for all provinces and retains source line numbers', async () => {
+        const text = ['1;1;2;3;land;true;forest;5', '', 'skipped', '9,3,2,1,sea,false,ocean,0'].join('\r\n');
+        let batches = 0;
+        await withMocks({
+            fileloader: { readFileFromModOrHOI4: async () => [Buffer.from(text)] },
+            localisationIndex: { createLocalisedTextQuickIfReadyResolver: () => {
+                batches++;
+                return (key: string) => 'translated ' + key;
+            } },
+            i18n: { localize: (_key: string, message: string) => message },
+        }, async () => {
+            const { DefinitionsLoader } = require('../../src/previewdef/worldmap/loader/provincedefinitions') as typeof import('../../src/previewdef/worldmap/loader/provincedefinitions');
+            class TestDefinitionsLoader extends DefinitionsLoader {
+                public read() { return this.loadFromFile(); }
+            }
+            const { result } = await new TestDefinitionsLoader('map/definition.csv').read();
+            assert.strictEqual(batches, 1);
+            assert.deepStrictEqual(result.map(p => [p.lineNumber, p.id, p.color, p.coastal, p.localisedName]), [
+                [0, 1, 0x010203, true, 'translated VICTORY_POINTS_1'],
+                [3, 9, 0x030201, false, 'translated VICTORY_POINTS_9'],
+            ]);
         });
     });
 

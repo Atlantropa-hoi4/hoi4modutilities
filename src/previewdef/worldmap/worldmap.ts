@@ -6,7 +6,7 @@ import { localize, localizeText, i18nTableAsScript } from '../../util/i18n';
 import { html } from '../../util/html';
 import { error, debug } from '../../util/debug';
 import { WorldMapMessage, WorldMapData, MapItemMessage, RequestMapItemMessage, RequestCountryLabelsMessage, CountryLabelsData } from './definitions';
-import { matchPathEnd } from '../../util/nodecommon';
+import { DependencyPaths } from '../previewdependencytracker';
 import { writeFile, mkdirs, getDocumentByUri, dirUri, showQuickPickAnyString } from '../../util/vsccommon';
 import { slice, forceError, jsonForScript } from '../../util/common';
 import { getFilePathFromMod, getHoiOpenedFileOriginalUri, readFileFromModOrHOI4 } from '../../util/fileloader';
@@ -30,7 +30,7 @@ export class WorldMap {
     public panel: vscode.WebviewPanel | undefined;
 
     private worldMapLoader: WorldMapLoader;
-    private worldMapDependencies: string[] | undefined;
+    private worldMapDependencies: DependencyPaths | undefined;
     private cachedWorldMap: WorldMapData | undefined;
     private cachedJsonSize: { worldMap: WorldMapData; bytes: number } | undefined;
     private loadTimings: { loadGeneration: number; loadStartedAt: number; summaryPostedAt?: number; dataCommittedAt?: number } | undefined;
@@ -76,7 +76,7 @@ export class WorldMap {
         if (labelsChanged) {
             this.countryLabelsSourceRevision++;
         }
-        if (labelsChanged || this.worldMapDependencies?.some(dependency => matchPathEnd(uri.toString(), dependency.split('/')))) {
+        if (labelsChanged || this.worldMapDependencies?.matches(uri.path)) {
             this.reloadChangedDependencies();
         }
     };
@@ -114,7 +114,7 @@ export class WorldMap {
             loadInProgress: this.loadQueue.isRunning,
             hasCommittedWorldMap: this.committedWorldMap !== undefined,
             pendingWorldMapGeneration: this.pendingWorldMap?.loadGeneration,
-            dependencyCount: this.worldMapDependencies?.length ?? 0,
+            dependencyCount: this.worldMapDependencies?.size ?? 0,
             cachedWorldMap: cachedWorldMap ? {
                 width: cachedWorldMap.width,
                 height: cachedWorldMap.height,
@@ -234,8 +234,8 @@ export class WorldMap {
             return;
         }
         this.countryLabelsRequested = true;
-        this.worldMapDependencies = [...new Set([...(this.worldMapDependencies ?? []),
-            'history/countries/*', 'history/countries/**/*', 'interface/*', 'interface/**/*', 'gfx/fonts/*', 'gfx/fonts/**/*'])];
+        this.worldMapDependencies ??= new DependencyPaths();
+        this.worldMapDependencies.add(['history/countries/**/*', 'interface/**/*', 'gfx/fonts/**/*']);
         const sourceRevision = this.countryLabelsSourceRevision;
         if (this.countryLabelsFlight?.generation !== generation || this.countryLabelsFlight.sourceRevision !== sourceRevision) {
             const loader = this.worldMapLoader;
@@ -243,7 +243,7 @@ export class WorldMap {
                 || sourceRevision !== this.countryLabelsSourceRevision);
             const promise = loader.loadCountryLabels(session).then(result => {
                 session.throwIfCancelled();
-                this.worldMapDependencies = [...new Set([...(this.worldMapDependencies ?? []), ...result.dependencies])];
+                this.worldMapDependencies?.add(result.dependencies);
                 return result.result;
             }).catch(e => {
                 if (this.isCurrentLoadGeneration(generation) && this.panel && sourceRevision === this.countryLabelsSourceRevision) { error(e); }
@@ -298,7 +298,7 @@ export class WorldMap {
                 return;
             }
 
-            this.worldMapDependencies = dependencies;
+            this.worldMapDependencies = new DependencyPaths(dependencies);
             this.cachedWorldMap = worldMap;
             this.cachedJsonSize = undefined;
 

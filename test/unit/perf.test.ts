@@ -66,4 +66,16 @@ describe('perf utility', () => {
         assert.strictEqual(spriteCounter?.count, 3);
         assert.strictEqual(imageCounter?.count, 1);
     });
+
+    it('bounds distinct tag sets while retaining frequently updated counters', () => {
+        for (let i = 0; i < 2000; i++) {
+            incrementPerfCounter('active');
+            incrementPerfCounter('sample', { id: i });
+        }
+        const { counters } = getPerfSnapshot();
+        assert.ok(counters.length <= 512);
+        assert.strictEqual(counters.find(counter => counter.label === 'active')?.count, 2000);
+        assert.ok(counters.some(counter => counter.tags.id === 1999));
+        assert.ok(!counters.some(counter => counter.tags.id === 0));
+    });
 });

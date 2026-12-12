@@ -147,48 +147,34 @@ export function getFilePathFromMod(relativePath: string): Promise<vscode.Uri | u
     return getFilePathFromModOrHOI4(relativePath, { hoi4: false, dlc: false });
 }
 
+async function findModFile(root: vscode.Uri, relativePath: string): Promise<vscode.Uri | undefined> {
+    const uri = vscode.Uri.joinPath(root, relativePath);
+    if (!await isFile(uri)) { return undefined; }
+
+    const document = vscode.workspace.textDocuments.find(open => isSameUri(open.uri, uri));
+    return document ? document.uri.with({ fragment: ':opened' }) : uri;
+}
+
+async function additionalModRoots(workspace: readonly vscode.WorkspaceFolder[]): Promise<vscode.Uri[]> {
+    const roots = await getSelectedModRootFolders();
+    return roots.filter(root => !workspace.some(folder => isSameUri(folder.uri, root)));
+}
+
 export async function getFilePathFromModOrHOI4(
     relativePath: string,
     options?: FileLoaderOptions,
 ): Promise<vscode.Uri | undefined> {
     relativePath = relativePath.replace(/\/\/+|\\+/g, '/');
-    let absolutePath: vscode.Uri | undefined = undefined;
-
     if (options?.mod !== false) {
-        // Find in opened workspace folders
-        if (vscode.workspace.workspaceFolders) {
-            for (const folder of vscode.workspace.workspaceFolders) {
-                const findPath = vscode.Uri.joinPath(folder.uri, relativePath);
-                if (await isFile(findPath)) {
-                    absolutePath = findPath;
-                    break;
-                }
-            }
-            
-            if (absolutePath !== undefined) {
-                // Opened document
-                const document = vscode.workspace.textDocuments.find(d => isSameUri(d.uri, absolutePath!));
-                if (document) {
-                    return document.uri.with({ fragment: ':opened' });
-                }
-            }
+        const workspace = vscode.workspace.workspaceFolders ?? [];
+        for (const folder of workspace) {
+            const file = await findModFile(folder.uri, relativePath);
+            if (file) { return file; }
         }
 
-        if (absolutePath !== undefined) {
-            return absolutePath;
-        }
-
-        for (const modRoot of await getSelectedModRootFolders()) {
-            const findPath = vscode.Uri.joinPath(modRoot, relativePath);
-            if (await isFile(findPath)) {
-                absolutePath = findPath;
-                break;
-            }
-        }
-
-        if (absolutePath !== undefined) {
-            const document = vscode.workspace.textDocuments.find(d => isSameUri(d.uri, absolutePath!));
-            return document ? document.uri.with({ fragment: ':opened' }) : absolutePath;
+        for (const root of await additionalModRoots(workspace)) {
+            const file = await findModFile(root, relativePath);
+            if (file) { return file; }
         }
 
         const replacePaths = await getReplacePaths();
@@ -196,7 +182,7 @@ export async function getFilePathFromModOrHOI4(
             const relativePathDir = path.dirname(relativePath);
             for (const replacePath of replacePaths) {
                 if (isPathCoveredByReplacePath(relativePathDir, replacePath)) {
-                    return absolutePath;
+                    return undefined;
                 }
             }
         }
@@ -229,11 +215,11 @@ export async function getFilePathFromModOrHOI4(
         // Find in HOI4 install path
         const findPath = vscode.Uri.joinPath(installPath, relativePath);
         if (await isFile(findPath)) {
-            absolutePath = findPath;
+            return findPath;
         }
     }
 
-    return absolutePath;
+    return undefined;
 }
 
 export function isHoiFileOpened(path: vscode.Uri): boolean {
@@ -253,7 +239,7 @@ export function getHoiDlcFileOriginalUri(path: vscode.Uri): { uri: vscode.Uri, e
 }
 
 export async function hoiFileExpiryToken(relativePath: string): Promise<string> {
-    return await expiryToken(await getFilePathFromModOrHOI4(relativePath));;
+    return await expiryToken(await getFilePathFromModOrHOI4(relativePath));
 }
 
 export async function expiryToken(realPath: vscode.Uri | undefined): Promise<string> {
@@ -336,7 +322,6 @@ export async function readFileFromModOrHOI4(
             incrementPerfCounter('fileloader.read.promoted', { priority: 'interactive' });
         }
         incrementPerfCounter('fileloader.read.inflightHit', {
-            path: relativePath,
             mod: options?.mod,
             hoi4: options?.hoi4,
             dlc: options?.dlc,
@@ -390,7 +375,6 @@ export async function listFilesFromModOrHOI4(
     const inFlight = listFilesFromModOrHOI4InFlight.get(inFlightKey);
     if (inFlight) {
         incrementPerfCounter('fileloader.list.inflightHit', {
-            path: relativePath,
             mod: options?.mod,
             hoi4: options?.hoi4,
             dlc: options?.dlc,
@@ -414,27 +398,20 @@ export async function listFilesFromModOrHOI4(
             }
         };
 
-        if (options?.mod !== false) {
-            // Find in opened workspace folders
-            if (vscode.workspace.workspaceFolders) {
-                for (const folder of vscode.workspace.workspaceFolders) {
-                    const findPath = vscode.Uri.joinPath(folder.uri, relativePath);
-                    if (await isDirectory(findPath)) {
-                        try {
-                            addFiles(await readFunction(findPath));
-                        } catch(e) {}
-                    }
-                }
+        const addDirectory = async (root: vscode.Uri) => {
+            const directory = vscode.Uri.joinPath(root, relativePath);
+            if (!await isDirectory(directory)) { return; }
+            try {
+                addFiles(await readFunction(directory));
+            } catch {
+                // An unavailable directory must not hide files from the remaining roots.
             }
+        };
 
-            for (const modRoot of await getSelectedModRootFolders()) {
-                const findPath = vscode.Uri.joinPath(modRoot, relativePath);
-                if (await isDirectory(findPath)) {
-                    try {
-                        addFiles(await readFunction(findPath));
-                    } catch(e) {}
-                }
-            }
+        if (options?.mod !== false) {
+            const workspace = vscode.workspace.workspaceFolders ?? [];
+            for (const folder of workspace) { await addDirectory(folder.uri); }
+            for (const root of await additionalModRoots(workspace)) { await addDirectory(root); }
 
             const replacePaths = await getReplacePaths();
             if (replacePaths) {
@@ -458,25 +435,10 @@ export async function listFilesFromModOrHOI4(
                 }
             }
 
-            for (const dlc of folders) {
-                const findPath = vscode.Uri.joinPath(dlc, relativePath);
-                if (await isDirectory(findPath)) {
-                    try {
-                        addFiles(await readFunction(findPath));
-                    } catch(e) {}
-                }
-            }
+            for (const dlc of folders) { await addDirectory(dlc); }
         }
 
-        if (options?.hoi4 !== false) {
-            // Find in HOI4 install path
-            const findPath = vscode.Uri.joinPath(installPath, relativePath);
-            if (await isDirectory(findPath)) {
-                try {
-                    addFiles(await readFunction(findPath));
-                } catch(e) {}
-            }
-        }
+        if (options?.hoi4 !== false) { await addDirectory(installPath); }
 
         return [...result];
     }).finally(() => {

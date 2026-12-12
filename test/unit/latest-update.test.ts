@@ -2,6 +2,25 @@ import * as assert from 'assert';
 import { LatestGeneration, LatestUpdateCoordinator } from '../../src/util/latestUpdate';
 
 describe('latest update coordinator', () => {
+    it('aborts obsolete loads, propagates current errors and accepts the next edit', async () => {
+        const coordinator = new LatestUpdateCoordinator<string>();
+        const commits: string[] = [];
+        let signal: AbortSignal | undefined;
+        const obsolete = coordinator.update('file', async current => {
+            signal = current;
+            return new Promise<string>((_, reject) => {
+                current.addEventListener('abort', () => reject(current.reason), { once: true });
+            });
+        }, value => commits.push(value));
+        await waitFor(() => signal !== undefined);
+        const failed = coordinator.update('file', async () => { throw new Error('current failure'); }, () => assert.fail());
+        assert.strictEqual(signal?.aborted, true);
+        await obsolete;
+        await assert.rejects(failed, /current failure/);
+        await coordinator.update('file', async () => 'recovered', value => commits.push(value));
+        assert.deepStrictEqual(commits, ['recovered']);
+    });
+
     it('serializes one path and commits only its newest requested update', async () => {
         const coordinator = new LatestUpdateCoordinator<string>();
         const first = createDeferred<string>();

@@ -173,7 +173,6 @@ function reportSceneReadiness(readiness: FocusSceneAssetReadiness): void {
         lastReadinessDiagnosticsKey = key;
         postFocusTreeDiagnostics('assetReadiness', {
             focusGridBoxItemCount: Object.keys(runtime.focusPositions).length,
-            renderedFocusHitCount: Array.from(focusScene.mountedFocusIds()).length,
         });
     }
 }

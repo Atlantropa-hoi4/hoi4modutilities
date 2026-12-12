@@ -86,6 +86,25 @@ async function withStorage(run: (api: typeof CacheModule, uri: Uri, harness: Sto
 const fingerprint = createHash('sha256').update('real source').digest('hex');
 
 describe('index cache storage publication', () => {
+    it('restores concurrent cache hits without overflowing the worker or reading cancelled requests', async () => {
+        await withStorage(async (api, uri, harness) => {
+            const files = Array.from({ length: 8 }, (_, id) => uri.with({ path: uri.path + '.' + id }));
+            const snapshots = files.map((_, id) => ({ index: { id } }));
+            const signal = new AbortController().signal;
+            for (const [id, file] of files.entries()) {
+                await api.saveIndexCache(file, fingerprint, snapshots[id], signal);
+            }
+
+            const reads = Promise.all(files.map(file => api.readIndexCache(file, fingerprint)));
+            const controller = new AbortController();
+            const cancelled = api.readIndexCache(files[0], fingerprint, controller.signal);
+            controller.abort();
+            await assert.rejects(cancelled, { name: 'AbortError' });
+            assert.deepStrictEqual(await reads, snapshots);
+            assert.strictEqual(harness.reads, files.length);
+        });
+    });
+
     it('roundtrips the real worker snapshot and ignores fingerprint/corruption/stat and read oversize failures', async () => {
         await withStorage(async (api, uri, harness) => {
             const snapshot = { index: { id: { l_korean: '캐시 원문', l_english: 'cache value' } } };

@@ -403,6 +403,12 @@ describe('preview manager', () => {
 
             assert.strictEqual(previews[0].changeCount, 1);
             assert.strictEqual(previews[0].lastChangedDocument, dependentDocument);
+            previews[0].emitDependencies(['gfx/interface/goals/icon #1.dds']);
+            const encoded = createUri('file:///workspace/gfx/interface/goals/icon%20%231.dds');
+            encoded.path = '/workspace/gfx/interface/goals/icon #1.dds';
+            watchedAssetChanges.forEach(listener => listener(encoded));
+            await Promise.resolve();
+            assert.strictEqual(previews[0].changeCount, 2);
         } finally {
             disposable.dispose();
         }

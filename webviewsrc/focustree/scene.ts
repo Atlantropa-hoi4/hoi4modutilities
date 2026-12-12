@@ -47,7 +47,6 @@ export interface FocusSceneHooks {
 export interface FocusSceneRenderResult {
     geometry: FocusSceneGeometry;
     reset: boolean;
-    mountedCount: number;
     removedCount: number;
     rerenderedCount: number;
     movedCount: number;
@@ -106,6 +105,10 @@ export class FocusScene {
 
     public getCard(focusId: string): HTMLElement | undefined {
         return this.cards.get(focusId);
+    }
+
+    public get mountedFocusCount(): number {
+        return this.cards.size;
     }
 
     public mountedFocusIds(): IterableIterator<string> {
@@ -284,7 +287,7 @@ export class FocusScene {
                 this.scheduleWork();
             }
         });
-        return { geometry, reset: true, mountedCount: initial.length, removedCount: 0, rerenderedCount: 0, movedCount: 0 };
+        return { geometry, reset: true, removedCount: 0, rerenderedCount: 0, movedCount: 0 };
     }
 
     private reconcile(request: FocusSceneRenderRequest): FocusSceneRenderResult {
@@ -356,7 +359,6 @@ export class FocusScene {
         return {
             geometry,
             reset: false,
-            mountedCount: immediate.length,
             removedCount: removed.length,
             rerenderedCount,
             movedCount,

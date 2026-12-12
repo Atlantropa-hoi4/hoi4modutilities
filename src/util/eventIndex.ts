@@ -1,45 +1,69 @@
 import { IndexService } from '../services/indexService';
 import { isEventIndexSnapshot } from '../services/indexSnapshotValidation';
-import { getFileContentSourceGeneration, getFilePathFromMod, listFilesFromModOrHOI4, readFileFromModOrHOI4 } from './fileloader';
+import { getFilePathFromMod } from './fileloader';
+import { FileIndexBuilder } from './fileIndex';
+import type { IndexedFile } from './fileIndex';
 import { parseHoi4File } from '../hoiformat/hoiparser';
-import { getEvents } from '../previewdef/event/schema';
+import { extractEventIds } from '../previewdef/event/schema';
 import { mapWithConcurrency } from './common';
 import * as vscode from 'vscode';
-import { getSelectedModSourceGeneration, onDidChangeSelectedModSource } from './modfile';
+import { getSelectedModSourceGeneration } from './modfile';
+import { registerIndexInvalidationWatcher } from './workspaceIndexWatcher';
 
 let indexedFiles: Record<string, string> = Object.create(null);
-let sourceGeneration = '';
-const service = new IndexService<{ index: Record<string, string> }>({
+let sourceGeneration = -1;
+const builder = new FileIndexBuilder<string>(
+    { folder: 'events', extension: '.txt', layer: 'all' },
+    content => extractEventIds(parseHoi4File(content, '', { keepTokens: false })),
+);
+const service = new IndexService<{ files: IndexedFile<string>[] }>({
     events: {
-        cache: { folder: 'events', extension: '.txt', layer: 'all' },
+        cache: builder.cache,
         validateCacheSnapshot: isEventIndexSnapshot,
         statusMessage: 'Building event index...',
         telemetryEvent: 'eventIndex',
         reset: () => { indexedFiles = Object.create(null); },
-        commit: snapshot => { indexedFiles = snapshot.index; },
-        build: async (size, signal) => {
-            const paths = (await listFilesFromModOrHOI4('events', { recursively: true }))
-                .filter(file => file.toLowerCase().endsWith('.txt')).sort();
-            const rows = await mapWithConcurrency(paths, 8, async relative => {
-                signal.throwIfAborted();
-                const file = `events/${relative}`;
-                try {
-                    const [content] = await readFileFromModOrHOI4(file, { priority: 'background' });
-                    size[0] += content.length;
-                    return { file, mod: !!await getFilePathFromMod(file), events: Object.values(getEvents(parseHoi4File(content.toString()), file).eventItemsByNamespace).flat() };
-                } catch { return { file, mod: false, events: [] }; }
-            });
+        commit: snapshot => {
             const index: Record<string, string> = Object.create(null);
-            rows.sort((a, b) => Number(b.mod) - Number(a.mod) || a.file.localeCompare(b.file));
-            for (const row of rows) { for (const event of row.events) { index[event.id] ??= row.file; } }
-            return { index };
+            for (const row of snapshot.files) {
+                for (const id of row.items) { index[id] ??= row.file; }
+            }
+            indexedFiles = index;
+            builder.remember(snapshot.files);
+        },
+        build: async (size, signal, sources) => {
+            const files = await builder.build(size, signal, sources);
+            signal.throwIfAborted();
+            await orderEventFiles(files, signal);
+            return { files };
         },
     },
 });
 
+async function orderEventFiles(files: IndexedFile<string>[], signal: AbortSignal): Promise<void> {
+    // Mod precedence matters only for IDs with definitions in different files.
+    const first = new Map<string, string>();
+    const conflicts = new Set<string>();
+    for (const { file, items } of files) {
+        for (const id of items) {
+            const previous = first.get(id);
+            if (!previous) { first.set(id, file); }
+            else if (previous !== file) { conflicts.add(previous).add(file); }
+        }
+    }
+    if (!conflicts.size) { return; }
+    const mods = new Set<string>();
+    await mapWithConcurrency([...conflicts], 8, async file => {
+        signal.throwIfAborted();
+        if (await getFilePathFromMod(file)) { mods.add(file); }
+    });
+    signal.throwIfAborted();
+    files.sort((a, b) => Number(mods.has(b.file)) - Number(mods.has(a.file)) || a.file.localeCompare(b.file));
+}
+
 export async function findEventFiles(ids: string[]): Promise<string[]> {
     if (!ids.length) { return []; }
-    const generation = `${getFileContentSourceGeneration()}:${getSelectedModSourceGeneration()}`;
+    const generation = getSelectedModSourceGeneration();
     if (sourceGeneration !== generation) { service.invalidate('events'); sourceGeneration = generation; }
     await service.ensure('events');
     return [...new Set(ids.map(id => indexedFiles[id]).filter(file => typeof file === 'string'))];
@@ -48,18 +72,11 @@ export async function findEventFiles(ids: string[]): Promise<string[]> {
 export function invalidateEventIndex(): void { service.invalidate('events'); }
 
 export function registerEventIndex(): vscode.Disposable {
-    const changed = (document: vscode.TextDocument) => {
-        if (/\/events\/.*\.txt$/i.test(document.uri.path)) { invalidateEventIndex(); }
-    };
     return vscode.Disposable.from(
-        vscode.workspace.onDidOpenTextDocument(changed),
-        vscode.workspace.onDidChangeTextDocument(event => changed(event.document)),
-        vscode.workspace.onDidCloseTextDocument(changed),
-        vscode.workspace.onDidChangeWorkspaceFolders(invalidateEventIndex),
-        onDidChangeSelectedModSource(invalidateEventIndex),
-        vscode.workspace.onDidChangeConfiguration(event => {
-            if (event.affectsConfiguration('hoi4ModUtilities')) { invalidateEventIndex(); }
-        }),
-        { dispose: invalidateEventIndex },
+        registerIndexInvalidationWatcher('events', '.txt', invalidateEventIndex),
+        { dispose: () => {
+            invalidateEventIndex();
+            builder.remember([]);
+        } },
     );
 }

@@ -1,121 +1,15 @@
 import * as assert from 'assert';
-import Module = require('module');
 import type { FocusTreeRenderBaseState } from '../../src/previewdef/focustree/contentbuilder';
-import type * as FocusSchema from '../../src/previewdef/focustree/schema';
-import type * as HoiParser from '../../src/hoiformat/hoiparser';
-import type * as FocusIconAssets from '../../src/previewdef/focustree/focusicongfx';
 import { FocusTreeStyleLedger } from '../../src/previewdef/focustree/stylesync';
-import { Sprite, type Image } from '../../src/util/image/sprite';
+import type { Sprite } from '../../src/util/image/sprite';
+import { createFocusRenderFixture, createSprite } from '../focusRenderFixture';
 
-const nodeModule = Module as typeof Module & { _load: (request: string, parent: NodeModule | undefined, isMain: boolean) => unknown };
-const originalLoad = nodeModule._load;
-const resolvedFileCalls: Array<{ name: string; gfxFiles: string[] }> = [];
-const broadScanCalls: string[] = [];
-const localisationCalls: string[] = [];
-let localisationIndexEnabled = false;
-/** The game's default unknown-focus icon can be decoded. */
-let defaultFocusIconAvailable = true;
-/** Sprites the mocked gfx files define, by name. */
-const spritesByName = new Map<string, Sprite>();
-
-/** A sprite as the image cache decodes it; `uri` stands in for the atlas's data URL. */
-function createSprite(
-    name: string,
-    image: { width: number; height: number; uri: string },
-    noOfFrames = 1,
-): Sprite {
-    return new Sprite(name, image as unknown as Image, noOfFrames);
-}
-
-function resetSprites(): void {
-    spritesByName.clear();
-    spritesByName.set('GFX_FOCUS_A', createSprite('GFX_FOCUS_A', { width: 64, height: 64, uri: 'test-icon.png' }));
-    spritesByName.set('GFX_FOCUS_B', createSprite('GFX_FOCUS_B', { width: 64, height: 64, uri: 'second-icon.png' }));
-    spritesByName.set('GFX_INLAY', createSprite('GFX_INLAY', { width: 48, height: 48, uri: 'inlay-icon.png' }));
-}
-
-function mockLoad(this: unknown, request: string, parent: NodeModule | undefined, isMain: boolean) {
-    if (request === 'vscode') {
-        return {
-            env: { language: 'en' },
-            workspace: {
-                getConfiguration: () => ({
-                    featureFlags: [],
-                    previewLocalisation: 'English',
-                }),
-            },
-            Uri: {
-                joinPath: () => ({ toString: () => 'mock-uri' }),
-            },
-        };
-    }
-
-    if ((request.endsWith('/util/featureflags') || request === '../../util/featureflags')
-        && parent?.filename?.includes('focustree') && !/previewsession(?:\.test)?\.js$/.test(parent.filename)) {
-        return {
-            isUseConditionInFocusEnabled: () => false,
-            isLocalisationIndexEnabled: () => localisationIndexEnabled,
-            featureFlagsAsScript: () => ({ content: '' }),
-        };
-    }
-
-    if ((request.endsWith('/util/localisationIndex') || request === '../../util/localisationIndex')
-        && parent?.filename?.includes('focustree') && !/previewsession(?:\.test)?\.js$/.test(parent.filename)) {
-        const resolveText = (key: string) => {
-            localisationCalls.push(key);
-            return key === 'FOCUS_A'
-                ? 'Localized focus A'
-                : key === 'FOCUS_FILTER_ARMY_BONUS'
-                    ? 'Army bonus'
-                : key === 'FOCUS_DYNAMIC'
-                    ? 'Dynamic $COUNTRY$ [Root.GetName]'
-                    : undefined;
-        };
-        return {
-            getLocalisedTextQuick: async (key: string) => resolveText(key),
-            getLocalisedTextQuickIfReady: resolveText,
-            isLocalisationIndexReady: () => localisationIndexEnabled,
-            createLocalisedTextQuickIfReadyResolver: () => localisationIndexEnabled
-                ? resolveText
-                : (key: string) => key,
-        };
-    }
-
-    if ((request.endsWith('/util/i18n') || request === '../../util/i18n')
-        && parent?.filename?.includes('contentbuilder')) {
-        return {
-            localize: (_key: string, fallback: string) => fallback,
-            i18nTableAsScript: () => ({ content: '' }),
-        };
-    }
-
-    if ((request.endsWith('/util/image/imagecache') || request === '../../util/image/imagecache')
-        && parent?.filename?.includes('contentbuilder')) {
-        return {
-            getSpriteByGfxNameFromResolvedFiles: async (name: string, gfxFiles: string[]) => {
-                resolvedFileCalls.push({ name, gfxFiles });
-                return spritesByName.get(name);
-            },
-            getSpriteByGfxName: async (name: string) => {
-                broadScanCalls.push(name);
-                return undefined;
-            },
-            getImageByPath: async () => defaultFocusIconAvailable ? { width: 64, height: 64, uri: 'default-icon.png' } : undefined,
-        };
-    }
-
-    return originalLoad.call(this, request, parent, isMain);
-}
-
-nodeModule._load = mockLoad;
-
-const {
-    buildFocusTreeRenderPayloadFromBaseState,
-    renderFocusAssetStylePatch,
-} = require('../../src/previewdef/focustree/contentbuilder') as typeof import('../../src/previewdef/focustree/contentbuilder');
-const { getFocusTree } = require('../../src/previewdef/focustree/schema') as typeof FocusSchema;
-const { parseHoi4File } = require('../../src/hoiformat/hoiparser') as typeof HoiParser;
-const { createEmptyFocusIconAssetResolution } = require('../../src/previewdef/focustree/focusicongfx') as typeof FocusIconAssets;
+const fixture = createFocusRenderFixture();
+const { contentbuilder, schema, parser, assets, resolvedFileCalls, broadScanCalls, localisationCalls, spritesByName } = fixture;
+const { buildFocusTreeRenderPayloadFromBaseState, renderFocusAssetStylePatch } = contentbuilder;
+const { getFocusTree } = schema;
+const { parseHoi4File } = parser;
+const { createEmptyFocusIconAssetResolution } = assets;
 
 /** A horizontal strip of seven 97x202 state frames reproduces the whole-atlas sizing bug. */
 function createFilmstrip(name: string, noOfFrames: number): Sprite {
@@ -155,19 +49,8 @@ function parseDeclarations(content: string): Map<string, string> {
 }
 
 describe('focustree contentbuilder', () => {
-    beforeEach(() => {
-        nodeModule._load = mockLoad;
-        resolvedFileCalls.length = 0;
-        broadScanCalls.length = 0;
-        localisationCalls.length = 0;
-        localisationIndexEnabled = false;
-        defaultFocusIconAvailable = true;
-        resetSprites();
-    });
-
-    after(() => {
-        nodeModule._load = originalLoad;
-    });
+    beforeEach(fixture.setup);
+    afterEach(fixture.teardown);
 
     it('retains the complete source catalog but decodes and styles only the selected tree', async () => {
         const trees = getFocusTree(parseHoi4File(`
@@ -306,7 +189,6 @@ describe('focustree contentbuilder', () => {
     });
 
     it('marks an icon without any decodable image as unavailable, never as loaded', async () => {
-        const contentbuilder = require('../../src/previewdef/focustree/contentbuilder') as typeof import('../../src/previewdef/focustree/contentbuilder');
         const [tree] = getFocusTree(parseHoi4File(`
             focus_tree = { id = tree_a
                 focus = { id = FOCUS_A icon = GFX_FOCUS_A x = 0 y = 0 }
@@ -328,14 +210,13 @@ describe('focustree contentbuilder', () => {
         assert.match(withDefault.get('st-focus-icon-GFX_MISSING') ?? '', /default-icon\.png[\s\S]*--focus-icon-state: loaded/,
             'an unresolved sprite shows the game default unknown-focus icon, a real decoded image');
 
-        defaultFocusIconAvailable = false;
+        fixture.state.defaultFocusIconAvailable = false;
         const rules = new Map((await contentbuilder.renderFocusAssetStylePatch([tree.focuses.FOCUS_A, tree.focuses.FOCUS_MISSING], options)).rules);
         assert.match(rules.get('st-focus-icon-GFX_FOCUS_A') ?? '', /test-icon\.png[\s\S]*--focus-icon-state: loaded/);
         assert.match(rules.get('st-focus-icon-GFX_MISSING') ?? '', /background: grey;[\s\S]*--focus-icon-state: unavailable/);
     });
 
     it('sends only asset rules the webview lacks unless it asks for them again', async () => {
-        const contentbuilder = require('../../src/previewdef/focustree/contentbuilder') as typeof import('../../src/previewdef/focustree/contentbuilder');
         const [tree] = getFocusTree(parseHoi4File(`
             focus_tree = { id = tree_a
                 focus = { id = FOCUS_A icon = GFX_FOCUS_A x = 0 y = 0 }
@@ -388,7 +269,6 @@ describe('focustree contentbuilder', () => {
     });
 
     it('renders a hidden polite status region for focus icon loading', () => {
-        const contentbuilder = require('../../src/previewdef/focustree/contentbuilder') as typeof import('../../src/previewdef/focustree/contentbuilder');
         const html = contentbuilder.renderFocusTreeShellHtml({ toString: () => 'file:///focus.txt' } as any, {} as any, 1, {});
         assert.match(html, /<div id="focus-asset-status" role="status" aria-live="polite" aria-atomic="true" hidden>/);
         assert.match(html, /<button type="button" id="focus-asset-retry" hidden>Retry<\/button>/);
@@ -396,7 +276,7 @@ describe('focustree contentbuilder', () => {
     });
 
     it('keeps deferred focus icon styles lightweight while using ready localisation', async () => {
-        localisationIndexEnabled = true;
+        fixture.state.localisationIndexEnabled = true;
         const focus = {
             id: 'FOCUS_A',
             layoutEditKey: 'focus_a',
@@ -463,7 +343,6 @@ describe('focustree contentbuilder', () => {
     });
 
     it('hides the inlay selector by default in the shell markup', async () => {
-        const contentbuilder = require('../../src/previewdef/focustree/contentbuilder') as typeof import('../../src/previewdef/focustree/contentbuilder');
         const html = contentbuilder.renderFocusTreeShellHtml(
             { toString: () => 'file:///focus.txt' } as any,
             {} as any,
@@ -479,7 +358,7 @@ describe('focustree contentbuilder', () => {
     });
 
     it('resolves focus search filter labels without changing their ids', async () => {
-        localisationIndexEnabled = true;
+        fixture.state.localisationIndexEnabled = true;
         const focusTree = {
             id: 'tree_a',
             focuses: {},
@@ -514,7 +393,6 @@ describe('focustree contentbuilder', () => {
     });
 
     it('keeps the fixed toolbar above interactive focus and inlay layers', () => {
-        const contentbuilder = require('../../src/previewdef/focustree/contentbuilder') as typeof import('../../src/previewdef/focustree/contentbuilder');
         const html = contentbuilder.renderFocusTreeShellHtml(
             { toString: () => 'file:///focus.txt' } as any,
             {} as any,
@@ -526,7 +404,6 @@ describe('focustree contentbuilder', () => {
     });
 
     it('prevents warning entries from inheriting the global active button scale', async () => {
-        const contentbuilder = require('../../src/previewdef/focustree/contentbuilder') as typeof import('../../src/previewdef/focustree/contentbuilder');
         const html = contentbuilder.renderFocusTreeShellHtml(
             { toString: () => 'file:///focus.txt' } as any,
             {} as any,
@@ -538,7 +415,6 @@ describe('focustree contentbuilder', () => {
     });
 
     it('prevents warning entries from inheriting the global icon button size', async () => {
-        const contentbuilder = require('../../src/previewdef/focustree/contentbuilder') as typeof import('../../src/previewdef/focustree/contentbuilder');
         const html = contentbuilder.renderFocusTreeShellHtml(
             { toString: () => 'file:///focus.txt' } as any,
             {} as any,
@@ -576,7 +452,7 @@ describe('focustree contentbuilder', () => {
     });
 
     it('surfaces dynamic localisation tokens as focus preview warnings', async () => {
-        localisationIndexEnabled = true;
+        fixture.state.localisationIndexEnabled = true;
         const focus = {
             id: 'FOCUS_DYNAMIC',
             layoutEditKey: 'focus_dynamic',
@@ -863,7 +739,7 @@ describe('focustree contentbuilder', () => {
     });
 
     it('stops a large focus payload build at a cooperative cancellation checkpoint', async () => {
-        localisationIndexEnabled = true;
+        fixture.state.localisationIndexEnabled = true;
         const focuses = Array.from({ length: 512 }, (_, index) => ({
             id: `FOCUS_${index}`,
             layoutEditKey: `focus_${index}`,

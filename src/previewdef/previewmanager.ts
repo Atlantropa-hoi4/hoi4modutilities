@@ -291,7 +291,7 @@ export class PreviewManager implements vscode.WebviewPanelSerializer {
     ): void {
         const changedUri = uri.toString();
         const affectedPreviews = new Set([
-            ...this.dependencyTracker.getAffected(changedUri),
+            ...this.dependencyTracker.getAffected(uri.path),
             ...Object.values(this.previews).filter(preview => preview.shouldRefreshOnExternalFileChange(uri, changeKind)),
         ]);
         for (const otherPreview of affectedPreviews) {

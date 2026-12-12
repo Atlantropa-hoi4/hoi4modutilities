@@ -14,7 +14,7 @@ import { AnimationFrameScheduler } from './framescheduler';
 import { ResourceImageCache } from './resourceimagecache';
 import type { MapFont } from '../../src/previewdef/worldmap/definitions';
 import type { CountryLabel, CountryLabelRegion } from './countrylabels';
-import { resolveCountryName } from '../../src/previewdef/worldmap/loader/countrylocalisation';
+import { createCountryNameResolver } from '../../src/previewdef/worldmap/loader/countrylocalisation';
 
 const landWarning = 0xE02020;
 const landNoWarning = 0x7FFF7F;
@@ -508,6 +508,7 @@ export class Renderer extends Subscriber {
         }
         const regions: CountryLabelRegion[] = [];
         const namesByOwner = new Map<string, { text: string; textWidthRatio: number | undefined }>();
+        const resolveName = createCountryNameResolver(worldMap.countryLabels, renderContext.topBar.selectedConditions$.value);
 
         for (const province of provinces) {
             const owner = ownerByProvince.get(province.id);
@@ -515,7 +516,7 @@ export class Renderer extends Subscriber {
             if (province.type === 'land' && owner && country) {
                 let name = namesByOwner.get(owner);
                 if (!name) {
-                    const text = resolveCountryName(country, worldMap.countryLabels, renderContext.topBar.selectedConditions$.value);
+                    const text = resolveName(country);
                     const mapFont = worldMap.countryLabels?.mapFont;
                     const glyphs = mapFont ? Array.from(text.toLocaleUpperCase(), character => mapFont.glyphs[character.codePointAt(0)!]) : [];
                     name = { text, textWidthRatio: mapFont && glyphs.length > 0 && glyphs.every(glyph => !!glyph) ?

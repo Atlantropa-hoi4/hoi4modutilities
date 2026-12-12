@@ -9,7 +9,7 @@ import {
 import { parseHoi4File } from "../../hoiformat/hoiparser";
 import { localize } from "../../util/i18n";
 import { uniq, flatten } from "lodash";
-import { getGfxContainerFile } from "../../util/gfxindex";
+import { getGfxContainerFilesByName } from "../../util/gfxindex";
 import { isSharedFocusIndexEnabled } from "../../util/featureflags";
 import { findFileByFocusKey, isSharedFocusIndexReady, tryFindFileByFocusKey } from "../../util/sharedFocusIndex";
 import {
@@ -140,7 +140,11 @@ export class FocusTreeLoader extends ContentLoader<FocusTreeLoaderResult> {
     }
 
     public setPriorityIconNames(iconNames: readonly string[]): void {
-        this.priorityIconNames.splice(0, this.priorityIconNames.length, ...uniq(iconNames.filter(Boolean)));
+        const unique = new Set(iconNames);
+        this.priorityIconNames.length = 0;
+        for (const name of unique) {
+            if (name) { this.priorityIconNames.push(name); }
+        }
     }
 
     protected async postLoad(content: string | undefined, dependencies: Dependency[], error: any, session: LoaderSession): Promise<LoadResultOD<FocusTreeLoaderResult>> {
@@ -318,12 +322,13 @@ export class FocusTreeLoader extends ContentLoader<FocusTreeLoaderResult> {
             ...dependencies.filter(d => d.type === 'gfx').map(d => d.path),
             ...flatten(focusTreeDepFiles.map(f => f.result.gfxFiles)),
         ]);
-        const priorityIconNameSet = new Set(this.priorityIconNames);
-        const orderedFocusIconNames = [
-            ...this.priorityIconNames.filter(iconName => focusIconNames.includes(iconName)),
-            ...focusIconNames.filter(iconName => !priorityIconNameSet.has(iconName)),
-        ];
-        const iconAssetNames = [...orderedFocusIconNames, ...collectPresentationSprites(presentation)];
+        const remainingIconNames = new Set(focusIconNames);
+        const iconAssetNames: string[] = [];
+        for (const name of this.priorityIconNames) {
+            if (remainingIconNames.delete(name)) { iconAssetNames.push(name); }
+        }
+        for (const name of remainingIconNames) { iconAssetNames.push(name); }
+        for (const name of collectPresentationSprites(presentation)) { iconAssetNames.push(name); }
         // Edits rarely change which icons a file uses; reuse the last resolution of the same set.
         const iconAssetKey = deferAssetLoad || assetTrees.length === 0
             ? undefined
@@ -335,7 +340,7 @@ export class FocusTreeLoader extends ContentLoader<FocusTreeLoaderResult> {
         const iconGfxAssets = deferAssetLoad || assetTrees.length === 0
             ? createEmptyFocusIconAssetResolution()
             : cachedIconGfxAssets ?? await resolveFocusIconGfxAssets(iconAssetNames, {
-                resolveIndexedFile: async gfxName => getGfxContainerFile(gfxName),
+                resolveIndexedFiles: getGfxContainerFilesByName,
                 listInterfaceGfxFiles: async () => orderFocusIconFallbackGfxFiles(await getCachedInterfaceGfxFiles()),
                 readSpriteNames: getCachedInterfaceGfxSpriteNames,
                 readSpriteTextureFiles: getSpriteTextureFilesByGfxFile,

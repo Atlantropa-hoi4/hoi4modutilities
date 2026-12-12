@@ -2,12 +2,77 @@ import * as assert from 'assert';
 import { resolveFocusIconGfxAssets, resolveFocusIconGfxFiles } from '../../src/previewdef/focustree/focusicongfx';
 
 describe('focus icon gfx resolver', () => {
+    it('uses the requested icon order and keeps literal sprite keys in all result maps', async () => {
+        const result = await resolveFocusIconGfxAssets(['__proto__', 'constructor', '__proto__'], {
+            resolveIndexedFiles: async names => {
+                assert.deepStrictEqual(names, ['__proto__', 'constructor']);
+                return new Map([['constructor', 'second.gfx'], ['__proto__', 'first.gfx']]);
+            },
+            listInterfaceGfxFiles: async () => [],
+            readSpriteNames: async () => [],
+            readSpriteTextureFiles: async (file, names) => Object.fromEntries([...names].map(name => [name, file + '.dds'])),
+            readTextureExpiryToken: async file => file + '@1',
+        });
+        assert.deepStrictEqual(result.gfxFiles, ['first.gfx', 'second.gfx']);
+        assert.strictEqual(result.gfxFileByIconName['__proto__'], 'first.gfx');
+        assert.strictEqual(result.textureFileByIconName['__proto__'], 'first.gfx.dds');
+        assert.strictEqual(result.textureExpiryTokenByIconName['__proto__'], 'first.gfx.dds@1');
+    });
+
+    it('limits both GFX and texture lookups, including many textures in one file', async () => {
+        const names = Array.from({ length: 40 }, (_, i) => 'icon' + i);
+        const sprites = Object.fromEntries(names.map(name => [name, name + '.dds']));
+        let active = 0;
+        let peakGfx = 0;
+        let peakTextures = 0;
+        const lookups: string[][] = [];
+        const result = await resolveFocusIconGfxAssets(names, {
+            resolveIndexedFiles: async batch => {
+                lookups.push([...batch]);
+                return new Map(batch.map(name => [name, Number(name.slice(4)) < 20 ? 'shared.gfx' : name + '.gfx']));
+            },
+            listInterfaceGfxFiles: async () => [],
+            readSpriteNames: async () => [],
+            readSpriteTextureFiles: async () => {
+                peakGfx = Math.max(peakGfx, ++active);
+                await Promise.resolve();
+                active--;
+                return sprites;
+            },
+            readTextureExpiryToken: async file => {
+                peakTextures = Math.max(peakTextures, ++active);
+                await Promise.resolve();
+                active--;
+                if (file === 'icon1.dds') { throw new Error('missing texture'); }
+                return file;
+            },
+        });
+        assert.deepStrictEqual(lookups, [names]);
+        assert.ok(peakGfx > 1 && peakGfx <= 8);
+        assert.ok(peakTextures > 1 && peakTextures <= 8);
+        assert.deepStrictEqual(result.textureFiles, names.map(name => name + '.dds'));
+        assert.strictEqual(result.textureExpiryTokenByIconName.icon1, '');
+        assert.strictEqual(result.textureExpiryTokenByIconName.icon39, 'icon39.dds');
+    });
+
+    it('propagates cancellation even during the last best-effort texture read', async () => {
+        let cancelled = false;
+        await assert.rejects(resolveFocusIconGfxAssets(['icon'], {
+            resolveIndexedFiles: async () => new Map([['icon', 'icons.gfx']]),
+            listInterfaceGfxFiles: async () => [],
+            readSpriteNames: async () => [],
+            readSpriteTextureFiles: async () => ({ icon: 'icon.dds' }),
+            readTextureExpiryToken: async () => { cancelled = true; return 'stale'; },
+            throwIfCancelled: () => { if (cancelled) { throw new Error('cancelled'); } },
+        }), /cancelled/);
+    });
+
     it('keeps indexed files and only scans unresolved icon names', async () => {
         const scannedFiles: string[] = [];
         const result = await resolveFocusIconGfxFiles(
             ['GFX_indexed', 'GFX_missing_one', 'GFX_missing_two', 'GFX_indexed'],
             {
-                resolveIndexedFile: async (gfxName) => gfxName === 'GFX_indexed' ? 'interface/indexed.gfx' : undefined,
+                resolveIndexedFiles: async () => new Map([['GFX_indexed', 'interface/indexed.gfx']]),
                 listInterfaceGfxFiles: async () => [
                     'interface/first.gfx',
                     'interface/second.gfx',
@@ -41,7 +106,7 @@ describe('focus icon gfx resolver', () => {
         const result = await resolveFocusIconGfxFiles(
             ['GFX_alpha', 'GFX_beta'],
             {
-                resolveIndexedFile: async () => undefined,
+                resolveIndexedFiles: async () => new Map(),
                 listInterfaceGfxFiles: async () => ['interface/shared.gfx'],
                 readSpriteNames: async () => ['GFX_alpha', 'GFX_beta'],
             },
@@ -56,9 +121,9 @@ describe('focus icon gfx resolver', () => {
         const result = await resolveFocusIconGfxAssets(
             ['GFX', 'GFX_indexed'],
             {
-                resolveIndexedFile: async (gfxName) => {
-                    indexedLookups.push(gfxName);
-                    return gfxName === 'GFX_indexed' ? 'interface/indexed.gfx' : undefined;
+                resolveIndexedFiles: async names => {
+                    indexedLookups.push(...names);
+                    return new Map([['GFX_indexed', 'interface/indexed.gfx']]);
                 },
                 listInterfaceGfxFiles: async () => {
                     listedInterfaceFiles = true;
@@ -84,7 +149,7 @@ describe('focus icon gfx resolver', () => {
         const result = await resolveFocusIconGfxFiles(
             ['GFX_target'],
             {
-                resolveIndexedFile: async () => undefined,
+                resolveIndexedFiles: async () => new Map(),
                 listInterfaceGfxFiles: async () => [
                     'interface/broken.gfx',
                     'interface/valid.gfx',
@@ -111,7 +176,7 @@ describe('focus icon gfx resolver', () => {
         const result = await resolveFocusIconGfxAssets(
             ['GFX_first', 'GFX_late'],
             {
-                resolveIndexedFile: async () => undefined,
+                resolveIndexedFiles: async () => new Map(),
                 listInterfaceGfxFiles: async () => [
                     'interface/first.gfx',
                     'interface/second.gfx',
@@ -144,7 +209,7 @@ describe('focus icon gfx resolver', () => {
     it('does not wait for interface enumeration when fallback scans are disabled', async () => {
         let listed = false;
         const result = await resolveFocusIconGfxAssets(['GFX_missing'], {
-            resolveIndexedFile: async () => undefined,
+            resolveIndexedFiles: async () => new Map(),
             listInterfaceGfxFiles: async () => {
                 listed = true;
                 throw new Error('Disabled fallback must not enumerate unrelated assets');
@@ -161,7 +226,7 @@ describe('focus icon gfx resolver', () => {
         const result = await resolveFocusIconGfxAssets(
             ['GFX_priority_a', 'GFX_priority_b'],
             {
-                resolveIndexedFile: async () => undefined,
+                resolveIndexedFiles: async () => new Map(),
                 listInterfaceGfxFiles: async () => [
                     'interface/first.gfx',
                     'interface/second.gfx',
@@ -200,9 +265,9 @@ describe('focus icon gfx resolver', () => {
         const result = await resolveFocusIconGfxAssets(
             ['GFX_icon'],
             {
-                resolveIndexedFile: async (gfxName) => {
-                    indexedLookups.push(gfxName);
-                    return 'interface/indexed.gfx';
+                resolveIndexedFiles: async names => {
+                    indexedLookups.push(...names);
+                    return new Map([['GFX_icon', 'interface/indexed.gfx']]);
                 },
                 listInterfaceGfxFiles: async () => ['interface/indexed.gfx'],
                 readSpriteNames: async (gfxFile) => {
@@ -233,7 +298,7 @@ describe('focus icon gfx resolver', () => {
         const result = await resolveFocusIconGfxAssets(
             ['GFX_indexed', 'GFX_fallback', 'GFX_unresolved'],
             {
-                resolveIndexedFile: async (gfxName) => gfxName === 'GFX_indexed' ? 'interface/indexed.gfx' : undefined,
+                resolveIndexedFiles: async () => new Map([['GFX_indexed', 'interface/indexed.gfx']]),
                 listInterfaceGfxFiles: async () => ['interface/fallback.gfx'],
                 readSpriteNames: async () => ['GFX_fallback'],
                 readSpriteTextureFiles: async (gfxFile) => {
@@ -270,7 +335,7 @@ describe('focus icon gfx resolver', () => {
         const first = await resolveFocusIconGfxAssets(
             ['GFX_icon'],
             {
-                resolveIndexedFile: async () => 'interface/icons.gfx',
+                resolveIndexedFiles: async () => new Map([['GFX_icon', 'interface/icons.gfx']]),
                 listInterfaceGfxFiles: async () => [],
                 readSpriteNames: async () => [],
                 readSpriteTextureFiles: async () => ({ GFX_icon: 'gfx/interface/goals/icon.dds' }),
@@ -280,7 +345,7 @@ describe('focus icon gfx resolver', () => {
         const second = await resolveFocusIconGfxAssets(
             ['GFX_icon'],
             {
-                resolveIndexedFile: async () => 'interface/icons.gfx',
+                resolveIndexedFiles: async () => new Map([['GFX_icon', 'interface/icons.gfx']]),
                 listInterfaceGfxFiles: async () => [],
                 readSpriteNames: async () => [],
                 readSpriteTextureFiles: async () => ({ GFX_icon: 'gfx/interface/goals/icon.dds' }),
@@ -302,7 +367,7 @@ describe('focus icon gfx resolver', () => {
         const result = await resolveFocusIconGfxAssets(
             ['GFX_alpha', 'GFX_beta', 'GFX_gamma'],
             {
-                resolveIndexedFile: async () => 'interface/icons.gfx',
+                resolveIndexedFiles: async names => new Map(names.map(name => [name, 'interface/icons.gfx'])),
                 listInterfaceGfxFiles: async () => [],
                 readSpriteNames: async () => [],
                 readSpriteTextureFiles: async () => ({

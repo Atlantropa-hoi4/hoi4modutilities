@@ -26,7 +26,7 @@ nodeModule._load = function(request: string, parent: NodeModule | undefined, isM
 };
 
 const {
-    applyLocalisationFileIndexUpdate,
+    WorkspaceLocalisationIndex,
     createGlobalLocalisationFileFilter,
     createLocalisedTextQuickIfReadyResolver,
     getLocalisationIndexLangKeyFromPath,
@@ -110,6 +110,24 @@ describe('localisation index helpers', () => {
         assert.strictEqual(resolveLocalisedTextFromIndex('HIDDEN_LABEL', 'en', globalIndex, workspaceIndex), '');
     });
 
+    it('resolves only declared translations even for keys inherited by ordinary objects', () => {
+        const file = parseLocalisationFileContent('l_english:\n __proto__:0 "Label"\n constructor:0 "Builder"');
+        const state = new WorkspaceLocalisationIndex({ file });
+        assert.strictEqual(resolveLocalisedTextFromIndex('__proto__', 'en', {}, state.index), 'Label');
+        assert.strictEqual(resolveLocalisedTextFromIndex('constructor', 'en', {}, state.index), 'Builder');
+        assert.strictEqual(resolveLocalisedTextFromIndex('toString', 'en', {}, state.index), 'toString');
+        state.replace('file', { l_english: { ['__proto__']: 'Edited' } });
+        assert.strictEqual(resolveLocalisedTextFromIndex('__proto__', 'en', {}, state.index), 'Edited');
+        assert.strictEqual(resolveLocalisedTextFromIndex('constructor', 'en', {}, state.index), 'constructor');
+    });
+
+    it('merges own entries from plain, inherited and null-prototype dictionaries', () => {
+        const inherited = Object.assign(Object.create({ OTHER: 'inherited', SHARED: 'inherited' }), { SHARED: 'declared' });
+        const plain = Object.assign(Object.create(null), { NEW: 'new' });
+        const state = new WorkspaceLocalisationIndex({ a: { l_english: inherited }, b: { l_english: plain } });
+        assert.deepStrictEqual(state.index.l_english, { SHARED: 'declared', NEW: 'new' });
+    });
+
     it('falls back to an available workspace language when requested and english text are missing', () => {
         const globalIndex = {};
         const workspaceIndex = {
@@ -119,6 +137,22 @@ describe('localisation index helpers', () => {
         };
 
         assert.strictEqual(resolveLocalisedTextFromIndex('FOCUS_KOR_ONLY', 'en', globalIndex, workspaceIndex), '한국어만 있는 중점');
+    });
+
+    it('chooses the first available language alphabetically, including empty translations', () => {
+        const fallback = {
+            l_russian: { A: 'ru', B: 'ru', C: 'ru' },
+            l_korean: { A: '', B: 'ko' },
+            l_german: { B: 'de' },
+            l_french: { C: 'fr' },
+        };
+        for (const index of [fallback, Object.fromEntries(Object.entries(fallback).reverse())]) {
+            assert.strictEqual(resolveLocalisedTextFromIndex('A', 'en', {}, index), '');
+            assert.strictEqual(resolveLocalisedTextFromIndex('B', 'en', {}, index), 'de');
+            assert.strictEqual(resolveLocalisedTextFromIndex('C', 'ja', {}, index), 'fr');
+            assert.strictEqual(resolveLocalisedTextFromIndex('B', 'KO', {}, index), 'ko');
+            assert.strictEqual(resolveLocalisedTextFromIndex('B', 'ja', { l_english: { B: 'en' } }, index), 'en');
+        }
     });
 
     it('can keep preview localisation settings from falling through to unrelated workspace languages', () => {
@@ -245,17 +279,14 @@ describe('localisation index helpers', () => {
             },
         };
 
-        const rebuilt = applyLocalisationFileIndexUpdate(
-            fileIndexes,
-            'localisation/a_l_english.yml',
-            { l_english: { SHARED_KEY: 'A updated' } },
-        );
+        const state = new WorkspaceLocalisationIndex(fileIndexes);
+        state.replace('localisation/a_l_english.yml', { l_english: { SHARED_KEY: 'A updated' } });
 
         assert.deepStrictEqual(Object.keys(fileIndexes), [
             'localisation/a_l_english.yml',
             'localisation/b_l_english.yml',
         ]);
-        assert.strictEqual(rebuilt.l_english.SHARED_KEY, 'B');
+        assert.strictEqual(state.index.l_english.SHARED_KEY, 'B');
     });
 
     it('preserves file precedence when a deleted localisation file is recreated', () => {
@@ -272,22 +303,36 @@ describe('localisation index helpers', () => {
             },
         };
 
-        applyLocalisationFileIndexUpdate(
-            fileIndexes,
-            'localisation/a_l_english.yml',
-            undefined,
-        );
-        const rebuilt = applyLocalisationFileIndexUpdate(
-            fileIndexes,
-            'localisation/a_l_english.yml',
-            { l_english: { SHARED_KEY: 'A recreated' } },
-        );
+        const state = new WorkspaceLocalisationIndex(fileIndexes);
+        state.replace('localisation/a_l_english.yml', undefined);
+        state.replace('localisation/a_l_english.yml', { l_english: { SHARED_KEY: 'A recreated' } });
 
         assert.deepStrictEqual(Object.keys(fileIndexes), [
             'localisation/a_l_english.yml',
             'localisation/b_l_english.yml',
         ]);
-        assert.strictEqual(rebuilt.l_english.SHARED_KEY, 'B');
+        assert.strictEqual(state.index.l_english.SHARED_KEY, 'B');
+    });
+
+    it('matches a full merge across partial edits, language changes, deletions and empty overrides', () => {
+        const files = {
+            a: { l_english: { SHARED: 'first', BASE: 'base' } },
+            b: { l_english: { SHARED: 'second' } },
+            c: { l_korean: { SHARED: '번역' } },
+        };
+        const state = new WorkspaceLocalisationIndex(files);
+        const korean = state.index.l_korean;
+        state.replace('b', { l_english: { SHARED: '', ADDED: 'new' } });
+        assert.strictEqual(state.index.l_korean, korean);
+        assert.strictEqual(state.index.l_english.SHARED, '');
+        assert.deepStrictEqual(state.index, rebuildLocalisationIndexFromFileIndexes(files));
+        state.replace('b', { l_russian: { ADDED: 'text' } });
+        assert.strictEqual(state.index.l_english.SHARED, 'first');
+        assert.deepStrictEqual(state.index, rebuildLocalisationIndexFromFileIndexes(files));
+        state.replace('c', undefined);
+        assert.deepStrictEqual(state.index, rebuildLocalisationIndexFromFileIndexes(files));
+        state.replace('d', { l_english: { BASE: 'updated' } });
+        assert.deepStrictEqual(state.index, rebuildLocalisationIndexFromFileIndexes(files));
     });
 
     it('applies DLC localisation after base-game localisation regardless of file name', () => {
@@ -325,6 +370,33 @@ describe('localisation index helpers', () => {
         ].join('\n'));
     });
 
+    it('removes only the key version and preserves numbers and escapes in the value', () => {
+        const source = [
+            'l_english:',
+            '  TIME:12 "Arrive at 11:25 and 09:50" # comment',
+            '  PORT: "https://example.org:8443/"',
+            '  ESCAPED : 4 "Say \\"#1:20\\"\\nNext"  ',
+            '  LITERAL:0 "YAMLParsingLFReplacement"',
+        ].join('\r\n');
+        assert.deepStrictEqual(parseLocalisationFileContent(source), {
+            l_english: {
+                TIME: 'Arrive at 11:25 and 09:50', PORT: 'https://example.org:8443/',
+                ESCAPED: 'Say "#1:20"\nNext', LITERAL: 'YAMLParsingLFReplacement',
+            },
+        });
+    });
+
+    it('handles a BOM, comments and empty lines before or between language sections', () => {
+        const source = [
+            '\uFEFF  # heading', '', '  l_english: # first', '  LABEL:0 "English"',
+            '   ', '# heading', 'l_korean:', '\tLABEL:0 "한국어"',
+        ].join('\r\n');
+        assert.deepStrictEqual(parseLocalisationFileContent(source), {
+            l_english: { LABEL: 'English' }, l_korean: { LABEL: '한국어' },
+        });
+        assert.deepStrictEqual(parseLocalisationFileContent(' # heading\n \n'), {});
+    });
+
     it('recovers valid localisation entries when malformed prose makes the file invalid YAML', () => {
         const source = [
             'l_english:',
@@ -360,6 +432,42 @@ interface LocalisationHarness {
 }
 
 describe('localisation index language loading', () => {
+    it('does not scan game or DLC files for a cold exact workspace hit', async () => {
+        await withLocalisationIndex(async (api, harness) => {
+            assert.strictEqual(await api.getLocalisedText('SHARED', 'ko'), 'Workspace Korean');
+            assert.deepStrictEqual(harness.reads.sort(), [
+                'workspace/mod_l_english.yml', 'workspace/mod_l_korean.yml', 'workspace/mod_l_russian.yml',
+            ]);
+            assert.strictEqual(await api.getLocalisedText('GLOBAL_KOREAN_ONLY', 'ko'), 'Base Korean');
+            assert.ok(api.isLocalisationIndexReady());
+        });
+    });
+
+    it('serves an exact workspace translation while the selected global language is rebuilding', async () => {
+        await withLocalisationIndex(async (api, harness) => {
+            await api.whenLocalisationIndexReady({ showStatusBar: false });
+            let release!: () => void;
+            const gate = new Promise<void>(resolve => { release = resolve; });
+            harness.readFile = async (layer, file) => {
+                if (layer === 'base') { await gate; }
+                return harness.files[layer][file];
+            };
+            harness.changePreviewLanguage('Russian');
+            try {
+                const match = await Promise.race([
+                    api.getLocalisedText('SHARED', 'en'),
+                    new Promise(resolve => setImmediate(() => resolve('still waiting'))),
+                ]);
+                assert.strictEqual(match, 'Workspace English');
+                assert.strictEqual(api.isLocalisationIndexReady(), false);
+            } finally {
+                release();
+                await api.whenLocalisationIndexReady({ showStatusBar: false });
+            }
+            assert.strictEqual(await api.getLocalisedText('GLOBAL_RUSSIAN_ONLY', 'ru'), 'Base Russian');
+        });
+    });
+
     it('limits base and DLC inputs while keeping all workspace languages and precedence', async () => {
         await withLocalisationIndex(async (api, harness) => {
             await api.whenLocalisationIndexReady({ showStatusBar: false });
@@ -570,6 +678,7 @@ async function withLocalisationIndex(
             Disposable,
             EventEmitter,
             env: { language: 'en' },
+            window: { setStatusBarMessage: () => new Disposable() },
             workspace: {
                 getConfiguration: getConfig,
                 onDidChangeWorkspaceFolders: event,
@@ -610,7 +719,7 @@ async function withLocalisationIndex(
     const original = nodeModule._load;
     const cached = { ...require.cache };
     for (const name of ['../../src/util/localisationIndex', '../../src/util/localisationIndexEvents',
-        '../../src/services/indexService', '../../src/services/indexCache']) {
+        '../../src/services/indexService', '../../src/services/indexCache', '../../src/util/workspaceIndexWatcher']) {
         delete require.cache[require.resolve(name)];
     }
     nodeModule._load = function(request, parent, isMain) {

@@ -1,42 +1,37 @@
 export class LatestUpdateCoordinator<TKey> {
-    private epoch = 0;
-    private nextRevision = 0;
-    private readonly currentRevisions = new Map<TKey, number>();
-    private readonly queues = new Map<TKey, Promise<void>>();
+    private readonly queues = new Map<TKey, { controller: AbortController; done: Promise<void> }>();
 
-    public update<T>(key: TKey, load: () => Promise<T>, commit: (value: T) => void): Promise<void> {
-        const epoch = this.epoch;
-        const revision = ++this.nextRevision;
-        this.currentRevisions.set(key, revision);
-
-        const previous = this.queues.get(key) ?? Promise.resolve();
-        const operation = previous.catch(() => undefined).then(async () => {
-            if (this.epoch !== epoch || this.currentRevisions.get(key) !== revision) {
-                return;
+    public update<T>(key: TKey, load: (signal: AbortSignal) => Promise<T>, commit: (value: T) => void): Promise<void> {
+        const controller = new AbortController();
+        const { signal } = controller;
+        const previous = this.queues.get(key);
+        // Keep each path serial even for a load that cannot stop immediately.
+        const operation = (previous?.done ?? Promise.resolve()).then(async () => {
+            if (signal.aborted) { return; }
+            let value: T;
+            try {
+                value = await load(signal);
+            } catch (reason) {
+                if (signal.aborted) { return; }
+                throw reason;
             }
-            const value = await load();
-            if (this.epoch === epoch && this.currentRevisions.get(key) === revision) {
-                commit(value);
-            }
+            if (!signal.aborted) { commit(value); }
         });
-        const queue = operation.catch(() => undefined).finally(() => {
-            if (this.queues.get(key) === queue) {
-                this.queues.delete(key);
-                this.currentRevisions.delete(key);
-            }
+        const done = operation.catch(() => undefined).finally(() => {
+            if (this.queues.get(key)?.controller === controller) { this.queues.delete(key); }
         });
-        this.queues.set(key, queue);
+        this.queues.set(key, { controller, done });
+        previous?.controller.abort();
         return operation;
     }
 
     /** Reject an in-flight value immediately, before a debounced replacement is queued. */
     public invalidate(key: TKey): void {
-        this.currentRevisions.delete(key);
+        this.queues.get(key)?.controller.abort();
     }
 
     public invalidateAll(): void {
-        this.epoch += 1;
-        this.currentRevisions.clear();
+        for (const { controller } of [...this.queues.values()]) { controller.abort(); }
     }
 }
 

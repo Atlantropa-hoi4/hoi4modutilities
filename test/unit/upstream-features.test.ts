@@ -235,6 +235,43 @@ describe('imported preview features', () => {
         });
     });
 
+    it('keeps event lookups warm across unrelated edits and ignores empty files when checking mod precedence', async () => {
+        let generation = 1;
+        let lists = 0;
+        const probes: string[] = [];
+        const reads: string[] = [];
+        const files: Record<string, string> = {
+            'events/a.txt': 'add_namespace = chain country_event = { id = chain.1 }',
+            'events/b.txt': 'add_namespace = chain country_event = { id = chain.1 }',
+            'events/empty.txt': 'add_namespace = unused',
+            'events/unique.txt': 'add_namespace = chain news_event = { id = chain.2 }',
+        };
+        await isolated({ ...shared, fileloader: {
+            getFileContentSourceGeneration: () => generation,
+            getFilePathFromMod: async (file: string) => { probes.push(file); return file === 'events/b.txt' ? 'mod' : undefined; },
+            listFilesFromModOrHOI4: async () => { lists++; return Object.keys(files).map(file => file.slice(7)); },
+            hoiFileExpiryToken: async (file: string) => files[file],
+            readFileFromModOrHOI4: async (file: string) => { reads.push(file); return [Buffer.from(files[file]), file]; },
+        }, modfile: { getSelectedModSourceGeneration: () => 1 } }, async () => {
+            const { findEventFiles, invalidateEventIndex } = require('../../src/util/eventIndex') as typeof import('../../src/util/eventIndex');
+            assert.deepStrictEqual(await findEventFiles(['chain.1']), ['events/b.txt']);
+            assert.deepStrictEqual(probes.sort(), ['events/a.txt', 'events/b.txt']);
+            assert.strictEqual(reads.length, 4);
+            reads.length = 0;
+            generation++;
+            assert.deepStrictEqual(await findEventFiles(['chain.1']), ['events/b.txt']);
+            assert.strictEqual(lists, 1);
+            delete files['events/b.txt'];
+            files['events/unique.txt'] = 'add_namespace = chain state_event = { id = chain.3 }';
+            invalidateEventIndex();
+            assert.deepStrictEqual(await findEventFiles(['chain.1', 'chain.3']), ['events/a.txt', 'events/unique.txt']);
+            assert.deepStrictEqual(await findEventFiles(['chain.2']), []);
+            assert.strictEqual(lists, 2);
+            assert.deepStrictEqual(reads, ['events/unique.txt']);
+            assert.strictEqual(probes.length, 2, 'unique IDs do not need mod precedence checks');
+        });
+    });
+
     it('discovers cross-file event calls, preserves same-namespace siblings and terminates cycles', async () => {
         const files: Record<string, string> = {
             'events/a.txt': 'add_namespace = chain country_event = { id = chain.1 after = { country_event = { id = chain.2 } } }',
@@ -260,6 +297,49 @@ describe('imported preview features', () => {
             const second = await loader.load(new LoaderSession(true));
             assert.deepStrictEqual(second.result.events.eventItemsByNamespace.chain.map(event => event.id), ['chain.1', 'chain.4']);
             assert.ok(!second.dependencies.includes('events/b.txt'));
+        });
+    });
+
+    it('reuses event files from disk and avoids repeating version lookups during a rebuild', async () => {
+        const contents = new Map([
+            ['events/nested/a.txt', 'add_namespace = a country_event = { id = a.1 }'],
+            ['events/b.txt', 'add_namespace = b country_event = { id = b.2 }'],
+        ]);
+        const reads: string[] = [];
+        const saved = new Map<string, string>();
+        const mocks = { ...shared, indexCache: {
+            indexCacheUri: () => ({}),
+            indexFingerprint: async (_spec: unknown, _signal: AbortSignal,
+                onSources?: (sources: IndexCacheModule.IndexSourceFile[]) => void) => {
+                const sources = [...contents].map(([file, token]) => ({ file, token }));
+                onSources?.(sources);
+                return JSON.stringify(sources);
+            },
+            readIndexCache: async (_uri: unknown, key: string) => saved.has(key) ? JSON.parse(saved.get(key)!) : undefined,
+            saveIndexCache: async (_uri: unknown, key: string, data: unknown) => { saved.set(key, JSON.stringify(data)); },
+        }, fileloader: {
+            // A second listing, expiry check or mod probe for a unique ID would fail this test.
+            readFileFromModOrHOI4: async (file: string) => {
+                reads.push(file);
+                return [Buffer.from(contents.get(file)!), file];
+            },
+        }, modfile: { getSelectedModSourceGeneration: () => 1 } };
+        await isolated(mocks, async () => {
+            const api = require('../../src/util/eventIndex') as typeof import('../../src/util/eventIndex');
+            assert.deepStrictEqual(await api.findEventFiles(['a.1', 'b.2']), [...contents.keys()]);
+            await waitFor(() => saved.size === 1);
+        });
+        reads.length = 0;
+        await isolated(mocks, async () => {
+            const api = require('../../src/util/eventIndex') as typeof import('../../src/util/eventIndex');
+            assert.deepStrictEqual(await api.findEventFiles(['a.1', 'b.2']), [...contents.keys()]);
+            assert.strictEqual(reads.length, 0);
+            contents.set('events/b.txt', 'add_namespace = b news_event = { id = b.3 }');
+            api.invalidateEventIndex();
+            assert.deepStrictEqual(await api.findEventFiles(['b.2']), []);
+            assert.deepStrictEqual(await api.findEventFiles(['b.3']), ['events/b.txt']);
+            assert.deepStrictEqual(reads, ['events/b.txt']);
+            await waitFor(() => saved.size === 2);
         });
     });
 

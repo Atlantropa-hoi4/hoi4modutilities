@@ -4,7 +4,7 @@ import { ensureCopyTargetIsInsideWorkspace } from '../util/previewcopytarget';
 import { localize } from '../util/i18n';
 import { error, debug } from '../util/debug';
 import { dirUri, getDocumentByUri } from '../util/vsccommon';
-import { isEqual, minBy } from 'lodash';
+import { minBy } from 'lodash';
 import { getFilePathFromMod, getHoiOpenedFileOriginalUri, readFileFromModOrHOI4 } from '../util/fileloader';
 import { mkdirs, writeFile } from '../util/vsccommon';
 import { sendByMessage } from '../util/telemetry';
@@ -183,12 +183,13 @@ export abstract class PreviewBase {
     }
     
     protected updateDependencies(dependencies: string[]): void {
-        if (this.cachedDependencies === undefined || !isEqual(this.cachedDependencies, dependencies)) {
-            this.dependencyChangedEmitter.fire(dependencies);
-            debug("dependencies: ", this.uri.toString(), JSON.stringify(dependencies));
+        const previous = this.cachedDependencies;
+        if (previous?.length === dependencies.length && previous.every((path, index) => path === dependencies[index])) {
+            return;
         }
-
         this.cachedDependencies = dependencies;
+        this.dependencyChangedEmitter.fire(dependencies);
+        debug('preview.dependencies', { uri: this.uri.toString(), dependencies });
     }
 
     protected async openOrCopyFile(

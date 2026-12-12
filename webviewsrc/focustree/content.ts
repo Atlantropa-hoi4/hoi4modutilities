@@ -273,7 +273,6 @@ export async function buildContent(options?: BuildContentOptions): Promise<boole
     postFocusTreeDiagnostics('buildContent', {
         focusTree,
         focusGridBoxItemCount: layoutPlan.focusGridBoxItems.length,
-        renderedFocusHitCount: result.mountedCount,
     });
     return true;
 }

@@ -90,12 +90,12 @@ function createLoadingFixture() {
                 isUseConditionInFocusEnabled: () => false, featureFlagsAsScript: () => '' };
         }
         if (request.endsWith('/gfxindex')) {
-            return { getGfxContainerFile: async (name: string) => {
+            return { getGfxContainerFilesByName: async (names: string[]) => new Map(await Promise.all(names.map(async name => {
                 lookups.push(name);
                 await barriers[name]?.promise;
                 settledLookups.push(name);
-                return `interface/${name}.gfx`;
-            } };
+                return [name, `interface/${name}.gfx`] as const;
+            }))) };
         }
         if (request.endsWith('/image/imagecache')) {
             return {

@@ -1,9 +1,5 @@
 import * as assert from 'assert';
-import {
-    createFullFocusTreeRenderUpdate,
-    createFocusTreeRenderCache,
-    createFocusTreeRenderUpdate,
-} from '../../src/previewdef/focustree/renderpayloadpatch';
+import { createFocusRenderFixture } from '../focusRenderFixture';
 import { FocusTreeStyleLedger } from '../../src/previewdef/focustree/stylesync';
 import { toFocusTreeViews } from '../../src/previewdef/focustree/viewmodel';
 import { getPerfSnapshot, resetPerfMetrics } from '../../src/util/perf';
@@ -11,6 +7,11 @@ import type { FocusTree } from '../../src/previewdef/focustree/schema';
 import type { FocusTreeRenderBaseState, FocusTreeRenderPayload } from '../../src/previewdef/focustree/contentbuilder';
 
 describe('focus tree render payload patching', () => {
+    const fixture = createFocusRenderFixture();
+    const { createFullFocusTreeRenderUpdate, createFocusTreeRenderCache, createFocusTreeRenderUpdate } = fixture.renderPatch;
+    beforeEach(fixture.setup);
+    afterEach(fixture.teardown);
+
     const createTree = (treeId: string, focusId: string) => ({
         id: treeId,
         kind: 'focus',

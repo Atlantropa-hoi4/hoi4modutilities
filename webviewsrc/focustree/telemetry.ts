@@ -50,7 +50,6 @@ export function postFocusTreeDiagnostics(
     options?: {
         focusTree?: FocusTreeView;
         focusGridBoxItemCount?: number;
-        renderedFocusHitCount?: number;
     },
 ): void {
     const selectorElement = document.getElementById('focuses') as HTMLSelectElement | null;
@@ -67,7 +66,8 @@ export function postFocusTreeDiagnostics(
         selectorSelectedText: selectorElement?.selectedOptions?.[0]?.text,
         focusCount: Object.keys(focusTree?.focuses ?? {}).length,
         focusGridBoxItemCount: options?.focusGridBoxItemCount ?? 0,
-        renderedFocusHitCount: options?.renderedFocusHitCount ?? 0,
+        // A position-only update can keep every mounted card without rendering new markup.
+        renderedFocusHitCount: focusScene.mountedFocusCount,
         selectedExprCount: runtime.selectedExprs.length,
         currentCanvasWidth: focusScene.currentGeometry?.width ?? 1,
         currentCanvasHeight: focusScene.currentGeometry?.height ?? 1,

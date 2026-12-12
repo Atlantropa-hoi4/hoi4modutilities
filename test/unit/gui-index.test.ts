@@ -20,7 +20,7 @@ interface Harness {
     saves: number;
     generation: number;
     beforeRead?: (file: string) => Promise<void>;
-    changes: Array<(event: { document: { uri: { path: string } } }) => void>;
+    changes: Array<(event: { document: { uri: { path: string } }; contentChanges: unknown[] }) => void>;
     snapshots: Map<string, string>;
     createIndex(): typeof GuiIndexApi;
     windows(): typeof GuiWindowsApi;
@@ -62,6 +62,7 @@ async function withIndex(run: (harness: Harness) => Promise<void>): Promise<void
                 window: { setStatusBarMessage: () => undefined },
                 workspace: {
                     getConfiguration: () => ({}),
+                    getWorkspaceFolder: () => ({ uri: { path: '/mod' } }),
                     onDidChangeTextDocument: (listener: Harness['changes'][number]) => {
                         harness.changes.push(listener);
                         return new Disposable(() => { harness.changes.splice(harness.changes.indexOf(listener), 1); });
@@ -147,7 +148,7 @@ describe('shared persistent GUI index', () => {
             assert.deepStrictEqual(await api.findGuiFiles(['root_extended'], ['extendedscrollbar']), ['interface/z_mod.gui']);
             assert.deepStrictEqual(await api.findGuiFiles(['focus_spacing']), []);
             assert.deepStrictEqual(await api.findGuiFiles(['focus_spacing'], ['position']), ['interface/z_mod.gui']);
-            assert.strictEqual(api.isGuiIndexSnapshot({ version: 2, files: [{ file: 'interface/a.gui', token: '', items: [{ name: 'bad', type: 'icon' }] }] }), false);
+            assert.strictEqual(api.isGuiIndexSnapshot({ version: 2, files: [{ file: 'interface/a.gui', token: 'v1', items: [{ name: 'bad', type: 'icon' }] }] }), false);
             assert.strictEqual(api.isGuiIndexSnapshot({ files: [] }), false, 'old snapshots omit named GUI positions and must rebuild');
         });
     });
@@ -175,6 +176,27 @@ describe('shared persistent GUI index', () => {
             harness.order.shift();
             restored.invalidateGuiIndex();
             assert.deepStrictEqual(await restored.findGuiFiles(['unsaved_name']), []);
+        });
+    });
+
+    it('retries transient read errors without reloading the healthy files', async () => {
+        await withIndex(async harness => {
+            harness.order = ['interface/a.gui', 'interface/b.gui'];
+            harness.contents = {
+                'interface/a.gui': 'guiTypes = { windowType = { name = first } }',
+                'interface/b.gui': 'guiTypes = { windowType = { name = second } }',
+            };
+            harness.beforeRead = async file => {
+                if (file === 'interface/a.gui') { throw new Error('temporarily unavailable'); }
+            };
+            const index = harness.createIndex();
+            assert.deepStrictEqual(await index.findGuiFiles(['first', 'second']), ['interface/b.gui']);
+            await settlePersistence();
+            harness.beforeRead = undefined;
+            harness.reads = [];
+            index.invalidateGuiIndex();
+            assert.deepStrictEqual(await index.findGuiFiles(['first', 'second']), harness.order);
+            assert.deepStrictEqual(harness.reads, ['interface/a.gui']);
         });
     });
 
@@ -269,7 +291,7 @@ describe('shared persistent GUI index', () => {
             try {
                 assert.deepStrictEqual(await api.findGuiFiles(['before']), ['interface/test.gui']);
                 harness.contents['interface/test.gui'] = 'guiTypes = { windowType = { name = after } }';
-                harness.changes.forEach(listener => listener({ document: { uri: { path: '/mod/interface/test.gui' } } }));
+                harness.changes.forEach(listener => listener({ document: { uri: { path: '/mod/interface/test.gui' } }, contentChanges: [{}] }));
                 assert.deepStrictEqual(await api.findGuiFiles(['before']), []);
                 assert.deepStrictEqual(await api.findGuiFiles(['after']), ['interface/test.gui']);
             } finally { registration.dispose(); }

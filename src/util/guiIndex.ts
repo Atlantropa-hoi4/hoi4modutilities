@@ -1,14 +1,14 @@
 import * as vscode from 'vscode';
 import { IndexService } from '../services/indexService';
 import { isIndexSnapshot } from '../services/indexSerializationProtocol';
+import { isIndexedFileList } from '../services/indexSnapshotValidation';
 import { GuiFile, guiFileSchema, ContainerWindowType } from '../hoiformat/gui';
 import { parseHoi4File, resolveScriptVariables } from '../hoiformat/hoiparser';
 import { convertNodeToJson, HOIPartial } from '../hoiformat/schema';
-import { mapWithConcurrency } from './common';
-import { getSelectedModRootFolders, hoiFileExpiryToken, listFilesFromModOrHOI4, readFileFromModOrHOI4, refreshFileContentSource } from './fileloader';
-import { LatestGeneration } from './latestUpdate';
-import { getSelectedModSourceGeneration, onDidChangeSelectedModSource } from './modfile';
-import { error } from './debug';
+import { FileIndexBuilder } from './fileIndex';
+import type { IndexedFile } from './fileIndex';
+import { getSelectedModSourceGeneration } from './modfile';
+import { registerIndexInvalidationWatcher } from './workspaceIndexWatcher';
 
 export type GuiIndexItemType = 'containerwindow' | 'window' | 'scrollbar' | 'extendedscrollbar' | 'position';
 
@@ -17,23 +17,21 @@ export interface GuiIndexItem {
     type: GuiIndexItemType;
 }
 
-interface GuiIndexFile {
-    file: string;
-    token: string;
-    items: GuiIndexItem[];
-}
-
 export interface GuiIndexSnapshot {
     version: 2;
-    files: GuiIndexFile[];
+    files: IndexedFile<GuiIndexItem>[];
 }
 
 let indexedFiles = new Map<string, Array<{ type: GuiIndexItemType; file: string; order: number }>>();
-let reusableFiles = new Map<string, GuiIndexFile>();
+const builder = new FileIndexBuilder<GuiIndexItem>(
+    { folder: 'interface', extension: '.gui', layer: 'all', preserveFileOrder: true },
+    content => collectGuiIndexItems(convertNodeToJson<GuiFile>(
+        resolveScriptVariables(parseHoi4File(content.replace(/^\uFEFF/, ''), '', { keepTokens: false })), guiFileSchema)),
+);
 let sourceGeneration = -1;
 const service = new IndexService<GuiIndexSnapshot>({
     gui: {
-        cache: { folder: 'interface', extension: '.gui', layer: 'all' },
+        cache: builder.cache,
         validateCacheSnapshot: isGuiIndexSnapshot,
         statusMessage: 'Building GUI index...',
         telemetryEvent: 'guiIndex',
@@ -50,44 +48,16 @@ const service = new IndexService<GuiIndexSnapshot>({
                 }
             });
             indexedFiles = index;
-            reusableFiles = new Map(snapshot.files.map(file => [file.file, file]));
+            builder.remember(snapshot.files);
         },
-        build: async (size, signal) => {
-            // Keep fileloader order: workspace and selected/dependency mods precede DLC and game.
-            const paths = (await listFilesFromModOrHOI4('interface', { recursively: true }))
-                .filter(file => file.toLowerCase().endsWith('.gui'));
-            signal.throwIfAborted();
-            const rows = await mapWithConcurrency(paths, 8, async relative => {
-                signal.throwIfAborted();
-                const file = `interface/${relative}`;
-                const token = await hoiFileExpiryToken(file);
-                signal.throwIfAborted();
-                const cached = reusableFiles.get(file);
-                if (cached?.token === token) { return cached; }
-                let items: GuiIndexItem[] = [];
-                try {
-                    const [content] = await readFileFromModOrHOI4(file, { priority: 'background' });
-                    signal.throwIfAborted();
-                    size[0] += content.length;
-                    items = collectGuiIndexItems(convertNodeToJson<GuiFile>(
-                        resolveScriptVariables(parseHoi4File(content.toString().replace(/^\uFEFF/, ''))), guiFileSchema));
-                } catch {
-                    signal.throwIfAborted();
-                }
-                return { file, token, items };
-            });
-            signal.throwIfAborted();
-            return { version: 2, files: rows };
-        },
+        build: async (size, signal, sources) => ({ version: 2, files: await builder.build(size, signal, sources) }),
     },
 });
 
 export function isGuiIndexSnapshot(value: unknown): value is GuiIndexSnapshot {
-    return isIndexSnapshot(value) && value.version === 2 && Array.isArray(value.files) && value.files.every(file =>
-        isIndexSnapshot(file) && typeof file.file === 'string' && file.file.startsWith('interface/')
-        && file.file.toLowerCase().endsWith('.gui') && typeof file.token === 'string'
-        && Array.isArray(file.items) && file.items.every(item => isIndexSnapshot(item)
-            && typeof item.name === 'string' && ['containerwindow', 'window', 'scrollbar', 'extendedscrollbar', 'position'].includes(item.type as string)));
+    return isIndexSnapshot(value) && value.version === 2
+        && isIndexedFileList(value.files, builder.cache, (item): item is GuiIndexItem => isIndexSnapshot(item)
+            && typeof item.name === 'string' && ['containerwindow', 'window', 'scrollbar', 'extendedscrollbar', 'position'].includes(item.type as string));
 }
 
 export function collectGuiIndexItems(gui: HOIPartial<GuiFile>): GuiIndexItem[] {
@@ -138,49 +108,11 @@ export function invalidateGuiIndex(): void {
 }
 
 export function registerGuiIndex(): vscode.Disposable {
-    const watcherGeneration = new LatestGeneration();
-    let rootWatchers: vscode.Disposable[] = [];
-    const disposeRootWatchers = () => {
-        rootWatchers.forEach(watcher => watcher.dispose());
-        rootWatchers = [];
-    };
-    const changed = (uri: vscode.Uri) => {
-        if (/\/interface\/.*\.gui$/i.test(uri.path)) {
-            refreshFileContentSource();
-            invalidateGuiIndex();
-        }
-    };
-    const watch = (pattern: vscode.GlobPattern) => {
-        const watcher = vscode.workspace.createFileSystemWatcher(pattern);
-        return vscode.Disposable.from(watcher, watcher.onDidChange(changed), watcher.onDidCreate(changed), watcher.onDidDelete(changed));
-    };
-    const rebuildRootWatchers = async () => {
-        const isCurrent = watcherGeneration.next();
-        disposeRootWatchers();
-        const roots = await getSelectedModRootFolders();
-        if (!isCurrent()) { return; }
-        rootWatchers = roots.map(root => watch(new vscode.RelativePattern(root, 'interface/**/*.gui')));
-    };
-    const rebuildRoots = () => { void rebuildRootWatchers().catch(error); };
-    rebuildRoots();
     return vscode.Disposable.from(
-        watch('interface/**/*.gui'),
-        vscode.workspace.onDidOpenTextDocument(document => changed(document.uri)),
-        vscode.workspace.onDidChangeTextDocument(event => changed(event.document.uri)),
-        vscode.workspace.onDidCloseTextDocument(document => changed(document.uri)),
-        vscode.workspace.onDidCreateFiles(event => event.files.forEach(changed)),
-        vscode.workspace.onDidDeleteFiles(event => event.files.forEach(changed)),
-        vscode.workspace.onDidRenameFiles(event => event.files.forEach(file => { changed(file.oldUri); changed(file.newUri); })),
-        vscode.workspace.onDidChangeWorkspaceFolders(() => { invalidateGuiIndex(); rebuildRoots(); }),
-        onDidChangeSelectedModSource(() => { invalidateGuiIndex(); rebuildRoots(); }),
-        vscode.workspace.onDidChangeConfiguration(event => {
-            if (event.affectsConfiguration('hoi4ModUtilities')) { invalidateGuiIndex(); }
-        }),
+        registerIndexInvalidationWatcher('interface', '.gui', invalidateGuiIndex),
         new vscode.Disposable(() => {
-            watcherGeneration.invalidate();
-            disposeRootWatchers();
             service.dispose();
-            reusableFiles.clear();
+            builder.remember([]);
         }),
     );
 }

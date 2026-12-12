@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import Module = require('module');
-import type { IndexCacheSpec } from '../../src/services/indexCache';
+import type { IndexCacheSpec, IndexSourceFile } from '../../src/services/indexCache';
 
 type CacheApi = typeof import('../../src/services/indexCache');
 type Layer = 'base' | 'dlc' | 'workspace';
@@ -29,6 +29,40 @@ const globalSpec: IndexCacheSpec = {
 const signal = () => new AbortController().signal;
 
 describe('index cache input filtering', () => {
+    it('hands combined builds ordered source tokens including unsaved content without changing the fingerprint', async () => {
+        await withFingerprintMocks(async (api, harness) => {
+            const spec: IndexCacheSpec = { ...globalSpec, layer: 'all', preserveFileOrder: true };
+            harness.sources.dlc = {
+                'z_l_korean.yml': { opened: true, version: 'disk', text: 'unsaved' },
+                'a_l_english.yml': { version: 'base' },
+                'b_l_russian.yml': { version: 'ignored' },
+            };
+            let sources: readonly IndexSourceFile[] = [];
+            const initial = await api.indexFingerprint(spec, signal(), files => { sources = files; });
+            assert.deepStrictEqual(sources.map(source => source.file), ['localisation/z_l_korean.yml', 'localisation/a_l_english.yml']);
+            assert.ok(sources[0].token.includes(api.digest('unsaved')));
+            assert.strictEqual(sources[1].token, 'base');
+            assert.deepStrictEqual(harness.versionReads, ['dlc/a_l_english.yml']);
+            assert.strictEqual(await api.indexFingerprint(spec, signal()), initial);
+            const previous = sources[0].token;
+            harness.sources.dlc['z_l_korean.yml'].text = 'changed';
+            assert.notStrictEqual(await api.indexFingerprint(spec, signal(), files => { sources = files; }), initial);
+            assert.notStrictEqual(sources[0].token, previous);
+        });
+    });
+
+    it('invalidates order-sensitive snapshots when only file precedence changes', async () => {
+        await withFingerprintMocks(async (api, harness) => {
+            const spec: IndexCacheSpec = { folder: 'localisation', extension: '.yml', layer: 'workspace' };
+            const ordered = { ...spec, preserveFileOrder: true };
+            const initial = await api.indexFingerprint(ordered, signal());
+            const sorted = await api.indexFingerprint(spec, signal());
+            harness.sources.workspace = Object.fromEntries(Object.entries(harness.sources.workspace).reverse());
+            assert.notStrictEqual(await api.indexFingerprint(ordered, signal()), initial);
+            assert.strictEqual(await api.indexFingerprint(spec, signal()), sorted);
+        });
+    });
+
     it('excludes irrelevant languages before resolving or statting base and DLC inputs', async () => {
         await withFingerprintMocks(async (api, harness) => {
             const first = await api.indexFingerprint(globalSpec, signal());

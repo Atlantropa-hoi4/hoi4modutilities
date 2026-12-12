@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { createHash, randomUUID } from 'crypto';
 import { contextContainer } from '../context';
-import { mapWithConcurrency } from '../util/common';
+import { createConcurrencyLimiter, mapWithConcurrency } from '../util/common';
 import { serializeIndex } from './indexSerialization';
 import { maxIndexCacheBytes } from './indexSerializationProtocol';
 
@@ -9,6 +9,8 @@ export interface IndexCacheSpec {
     folder: string;
     extension: string;
     layer: 'global' | 'workspace' | 'all';
+    /** Fileloader order participates in resolving duplicate definitions. */
+    preserveFileOrder?: boolean;
     /**
      * Filters paths relative to folder before URI resolution and version reads.
      * Must match the builder's inputs. A getter can capture a configuration snapshot;
@@ -20,26 +22,49 @@ export interface IndexCacheSpec {
 
 export const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
 
-export async function indexFingerprint(spec: IndexCacheSpec, signal: AbortSignal): Promise<string> {
+export interface IndexSourceFile {
+    file: string;
+    token: string;
+}
+
+export async function indexFingerprint(
+    spec: IndexCacheSpec,
+    signal: AbortSignal,
+    onCombinedSources?: (files: readonly IndexSourceFile[]) => void,
+): Promise<string> {
     const { getFilePathFromModOrHOI4, listFilesFromModOrHOI4, expiryToken, readFileFromPath, isHoiFileOpened } = require('../util/fileloader') as typeof import('../util/fileloader');
     const config = vscode.workspace.getConfiguration('hoi4ModUtilities');
     const { includeFile, ...fingerprintSpec } = spec;
     const layers = spec.layer === 'global' ? [{ mod: false, hoi4: true, dlc: false }, { mod: false, hoi4: false, dlc: true }]
         : spec.layer === 'workspace' ? [{ mod: true, hoi4: false, dlc: false }] : [{}];
     const entries: string[] = [];
+    // Combined indexes can reuse this ordered listing and avoid a second pass over file metadata.
+    const sources: IndexSourceFile[] | undefined = spec.layer === 'all' && onCombinedSources ? [] : undefined;
     for (const options of layers) {
         signal.throwIfAborted();
         const files = (await listFilesFromModOrHOI4(spec.folder, { ...options, recursively: true }))
-            .filter(file => file.toLowerCase().endsWith(spec.extension) && (!includeFile || includeFile(file))).sort();
-        entries.push(...await mapWithConcurrency(files, 8, async file => {
+            .filter(file => file.toLowerCase().endsWith(spec.extension) && (!includeFile || includeFile(file)));
+        if (!spec.preserveFileOrder) { files.sort(); }
+        const versions = await mapWithConcurrency(files, 8, async (file, index) => {
             signal.throwIfAborted();
-            const uri = await getFilePathFromModOrHOI4(`${spec.folder}/${file}`, options);
-            const version = uri && isHoiFileOpened(uri) ? digest((await readFileFromPath(uri, undefined, { priority: 'background' }))[0].toString()) : await expiryToken(uri);
+            const path = `${spec.folder}/${file}`;
+            const uri = await getFilePathFromModOrHOI4(path, options);
+            signal.throwIfAborted();
+            const opened = uri && isHoiFileOpened(uri);
+            const version = opened
+                ? digest((await readFileFromPath(uri, undefined, { priority: 'background' }))[0].toString())
+                : await expiryToken(uri);
+            if (sources) { sources[index] = { file: path, token: opened ? uri.toString() + '@text:' + version : version }; }
             return JSON.stringify([options, file, uri?.toString(), version]);
-        }));
+        });
+        signal.throwIfAborted();
+        // A large mod can exceed the engine's limit on spread function arguments.
+        for (const version of versions) { entries.push(version); }
     }
-    return digest(JSON.stringify([fingerprintSpec, config.installPath, config.loadDlcContents, config.modFile, config.previewLocalisation,
+    const fingerprint = digest(JSON.stringify([fingerprintSpec, config.installPath, config.loadDlcContents, config.modFile, config.previewLocalisation,
         vscode.workspace.workspaceFolders?.map(folder => folder.uri.toString()), entries]));
+    if (sources) { onCombinedSources?.(sources); }
+    return fingerprint;
 }
 
 export function indexCacheUri(name: string): vscode.Uri | undefined {
@@ -51,17 +76,23 @@ export function indexCacheUri(name: string): vscode.Uri | undefined {
     return vscode.Uri.joinPath(root, 'indexes-v2', `${digest(namespace)}.cache`);
 }
 
-export async function readIndexCache(uri: vscode.Uri, fingerprint: string, signal?: AbortSignal): Promise<unknown> {
-    try {
-        signal?.throwIfAborted();
-        const stat = await vscode.workspace.fs.stat(uri);
-        if (stat.size > maxIndexCacheBytes) { return undefined; }
-        const bytes = await vscode.workspace.fs.readFile(uri);
-        signal?.throwIfAborted();
-        if (bytes.byteLength > maxIndexCacheBytes) { return undefined; }
-        const result = await serializeIndex({ kind: 'decode', fingerprint, bytes }, signal);
-        return result?.kind === 'decode' ? result.value : undefined;
-    } catch { signal?.throwIfAborted(); return undefined; }
+// Queue before reading bytes. One decode can wait behind the active job without
+// competing with other cache reads for the worker's last queue slot.
+const runCacheRead = createConcurrencyLimiter(2);
+
+export function readIndexCache(uri: vscode.Uri, fingerprint: string, signal?: AbortSignal): Promise<unknown> {
+    return runCacheRead(async () => {
+        try {
+            const stat = await vscode.workspace.fs.stat(uri);
+            signal?.throwIfAborted();
+            if (stat.size > maxIndexCacheBytes) { return undefined; }
+            const bytes = await vscode.workspace.fs.readFile(uri);
+            signal?.throwIfAborted();
+            if (bytes.byteLength > maxIndexCacheBytes) { return undefined; }
+            const result = await serializeIndex({ kind: 'decode', fingerprint, bytes }, signal);
+            return result?.kind === 'decode' ? result.value : undefined;
+        } catch { signal?.throwIfAborted(); return undefined; }
+    }, signal);
 }
 
 interface CacheSave {

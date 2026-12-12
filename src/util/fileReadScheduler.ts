@@ -1,3 +1,6 @@
+import { TaskQueue } from './taskQueue';
+import type { QueuedTask } from './taskQueue';
+
 export type FileReadPriority = 'interactive' | 'background';
 
 export interface ScheduledFileRead<T> {
@@ -7,51 +10,17 @@ export interface ScheduledFileRead<T> {
     promote(): boolean;
 }
 
-interface ReadQueueEntry {
+interface ReadQueueEntry extends QueuedTask {
     priority: FileReadPriority;
     queued: boolean;
-    previous?: ReadQueueEntry;
-    next?: ReadQueueEntry;
-    start(): void;
-}
-
-class ReadQueue {
-    public first?: ReadQueueEntry;
-    private last?: ReadQueueEntry;
-
-    public push(entry: ReadQueueEntry): void {
-        entry.previous = this.last;
-        entry.next = undefined;
-        if (this.last) {
-            this.last.next = entry;
-        } else {
-            this.first = entry;
-        }
-        this.last = entry;
-    }
-
-    public remove(entry: ReadQueueEntry): void {
-        if (entry.previous) {
-            entry.previous.next = entry.next;
-        } else {
-            this.first = entry.next;
-        }
-        if (entry.next) {
-            entry.next.previous = entry.previous;
-        } else {
-            this.last = entry.previous;
-        }
-        entry.previous = undefined;
-        entry.next = undefined;
-    }
 }
 
 /** One shared pool; at most three interactive admissions precede a waiting background read. */
 export class FileReadScheduler {
     private active = 0;
     private interactiveStreak = 0;
-    private readonly interactive = new ReadQueue();
-    private readonly background = new ReadQueue();
+    private readonly interactive = new TaskQueue();
+    private readonly background = new TaskQueue();
 
     constructor(private readonly limit: number) {
         if (!Number.isInteger(limit) || limit < 1) {
@@ -122,18 +91,12 @@ export class FileReadScheduler {
         }
     }
 
-    private takeNext(): ReadQueueEntry | undefined {
-        let next: ReadQueueEntry | undefined;
+    private takeNext(): QueuedTask | undefined {
         if (this.background.first && (!this.interactive.first || this.interactiveStreak >= 3)) {
-            next = this.background.first;
             this.interactiveStreak = 0;
-        } else {
-            next = this.interactive.first;
-            this.interactiveStreak = this.background.first ? this.interactiveStreak + 1 : 0;
+            return this.background.shift();
         }
-        if (next) {
-            (next.priority === 'interactive' ? this.interactive : this.background).remove(next);
-        }
-        return next;
+        this.interactiveStreak = this.background.first ? this.interactiveStreak + 1 : 0;
+        return this.interactive.shift();
     }
 }

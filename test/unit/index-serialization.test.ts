@@ -3,10 +3,11 @@ import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { IndexSerializationService } from '../../src/services/indexSerialization';
 import { indexCacheHeaderBytes, indexCacheMagic, maxIndexCacheBytes, maxIndexCloneBytes } from '../../src/services/indexSerializationProtocol';
-import { isEventIndexSnapshot, isFocusIndexSnapshot, isGfxIndexSnapshot, isLocalisationIndexSnapshot } from '../../src/services/indexSnapshotValidation';
-import { applyFocusFileToIndex, createEmptyFocusIndexState, findFileByFocusKeyInIndex } from '../../src/util/sharedFocusIndexState';
+import { isEventIndexSnapshot, isScriptIndexSnapshot, isLocalisationIndexSnapshot, isStringIndexRecord, isWorkspaceLocalisationSnapshot } from '../../src/services/indexSnapshotValidation';
+import { ScriptIndexState } from '../../src/util/scriptIndexState';
 
 const fingerprint = createHash('sha256').update('snapshot source').digest('hex');
+const gfxSource = { folder: 'interface', extension: '.gfx' };
 const workerPath = path.resolve(__dirname, '../../../dist/index-serialization-worker.js');
 
 async function encoded(service: IndexSerializationService, value: unknown): Promise<Uint8Array> {
@@ -37,7 +38,7 @@ describe('index serialization worker', () => {
         } finally { service.dispose(); }
     });
 
-    it('roundtrips the event builder null-prototype dictionary and narrows real target snapshot shapes', async () => {
+    it('roundtrips null-prototype dictionaries and narrows real target snapshot shapes', async () => {
         const service = new IndexSerializationService({ workerPath });
         try {
             const index: Record<string, string> = Object.create(null);
@@ -45,36 +46,54 @@ describe('index serialization worker', () => {
             index['__proto__'] = 'events/proto.txt';
             index['constructor'] = 'events/constructor.txt';
             const event = await service.run({ kind: 'decode', fingerprint, bytes: await encoded(service, { index }) });
-            if (event?.kind !== 'decode' || !isEventIndexSnapshot(event.value)) { throw new Error('Real event snapshot was rejected.'); }
+            if (event?.kind !== 'decode' || !isStringIndexRecord(event.value.index)) { throw new Error('Dictionary was rejected.'); }
             assert.strictEqual(event.value.index['namespace.1'], 'events/sample.txt');
             assert.strictEqual(event.value.index['__proto__'], 'events/proto.txt');
             assert.strictEqual(event.value.index['constructor'], 'events/constructor.txt');
             assert.strictEqual(Object.getPrototypeOf(index), null, 'encoding must not mutate the original dictionary');
             assert.strictEqual(Object.hasOwn(event.value.index, '__proto__'), true);
 
-            const focusIndex = createEmptyFocusIndexState();
-            focusIndex.byFile = Object.create(null);
-            focusIndex.byId = Object.create(null);
-            applyFocusFileToIndex(focusIndex, 'common/national_focus/sample.txt', ['focus.one', 'focus.two']);
-            const focus = await service.run({ kind: 'decode', fingerprint, bytes: await encoded(service, { index: focusIndex }) });
-            if (focus?.kind !== 'decode' || !isFocusIndexSnapshot(focus.value)) { throw new Error('Real focus snapshot was rejected.'); }
-            assert.strictEqual(findFileByFocusKeyInIndex(focus.value.index, 'focus.two'), 'common/national_focus/sample.txt');
+            const files = [{ file: 'events/sample.txt', token: 'v1', items: Object.keys(index) }];
+            const events = await service.run({ kind: 'decode', fingerprint, bytes: await encoded(service, { files }) });
+            if (events?.kind !== 'decode' || !isEventIndexSnapshot(events.value)) { throw new Error('Event snapshot was rejected.'); }
+            assert.deepStrictEqual(events.value.files, files);
 
-            const gfxIndex: Record<string, { file: string } | undefined> = Object.create(null);
-            gfxIndex.GFX_sample = { file: 'interface/sample.gfx' };
-            gfxIndex.missing = undefined;
-            const gfx = await service.run({ kind: 'decode', fingerprint, bytes: await encoded(service, { index: gfxIndex, dlcIndex: undefined }) });
-            if (gfx?.kind !== 'decode' || !isGfxIndexSnapshot(gfx.value)) { throw new Error('Real GFX snapshot was rejected.'); }
-            assert.deepStrictEqual(gfx.value.index.GFX_sample, { file: 'interface/sample.gfx' });
-            assert.strictEqual(Object.hasOwn(gfx.value.index, 'missing'), false, 'JSON omits undefined object entries');
-            assert.strictEqual(Object.hasOwn(gfx.value, 'dlcIndex'), false);
+            const scripts = {
+                files: [{ file: 'interface/a.gfx', entries: ['GFX_sample', 'constructor'] },
+                    { file: 'interface/b.gfx', entries: ['GFX_sample'] }],
+                dlcFiles: [{ file: 'interface/dlc.gfx', entries: ['GFX_dlc'] }],
+            };
+            const decoded = await service.run({ kind: 'decode', fingerprint, bytes: await encoded(service, scripts) });
+            if (decoded?.kind !== 'decode' || !isScriptIndexSnapshot(decoded.value, gfxSource)) { throw new Error('Script snapshot was rejected.'); }
+            assert.deepStrictEqual(decoded.value, scripts);
+            const gfx = new ScriptIndexState('last', decoded.value.files);
+            assert.strictEqual(gfx.get('GFX_sample'), 'interface/b.gfx');
+            gfx.replace('interface/b.gfx', []);
+            assert.strictEqual(gfx.get('GFX_sample'), 'interface/a.gfx');
+            assert.strictEqual(gfx.get('constructor'), 'interface/a.gfx');
 
-            const localisation = { index: { l_korean: { key: '번역' } },
-                fileIndexes: { 'localisation/sample_l_korean.yml': { l_korean: { key: '번역' } } } };
+            const localisation = { fileIndexes: { 'localisation/sample_l_korean.yml': { l_korean: { key: '번역' } } } };
             const localised = await service.run({ kind: 'decode', fingerprint, bytes: await encoded(service, localisation) });
-            if (localised?.kind !== 'decode' || !isLocalisationIndexSnapshot(localised.value)) { throw new Error('Real localisation snapshot was rejected.'); }
+            if (localised?.kind !== 'decode' || !isWorkspaceLocalisationSnapshot(localised.value)) { throw new Error('Real localisation snapshot was rejected.'); }
             assert.deepStrictEqual(localised.value, localisation);
         } finally { service.dispose(); }
+    });
+
+    it('matches cached paths to their index and keeps base and DLC file slots separate', () => {
+        const row = { file: 'interface/nested/icons.GFX', entries: ['GFX_test'] };
+        const focus = { folder: 'common/national_focus', extension: '.txt' };
+        assert.ok(isScriptIndexSnapshot({ files: [row], dlcFiles: [row] }, gfxSource));
+        assert.ok(!isScriptIndexSnapshot({ files: [row] }, focus));
+        assert.ok(!isScriptIndexSnapshot({ files: [row, row] }, gfxSource));
+        assert.ok(isScriptIndexSnapshot({ files: [{ file: 'common/national_focus/f.txt', entries: [] }] }, focus));
+        for (const file of ['interface/../other.gfx', 'interface/./a.gfx', 'interface//a.gfx', 'interface/x\\a.gfx',
+            'interface/not.gfx.txt', 'common/a.gfx', 'interface/\0.gfx']) {
+            assert.ok(!isScriptIndexSnapshot({ files: [], dlcFiles: [{ file, entries: [] }] }, gfxSource), file);
+        }
+        assert.ok(!isWorkspaceLocalisationSnapshot({ fileIndexes: { 'localisation/../a.yml': {} } }));
+        assert.ok(!isWorkspaceLocalisationSnapshot({ fileIndexes: {}, index: {} }));
+        assert.ok(!isLocalisationIndexSnapshot({ index: { constructor: { label: 'invalid' } } }));
+        assert.ok(!isEventIndexSnapshot({ files: [{ file: 'common/national_focus/f.txt', token: 'v1', items: ['a.1'] }] }));
     });
 
     it('preserves JSON undefined-property and sparse-array semantics without accepting oversized sparse inputs', async () => {
@@ -95,10 +114,17 @@ describe('index serialization worker', () => {
         const service = new IndexSerializationService({ workerPath });
         try {
             const cases = [
-                { validate: isEventIndexSnapshot, invalid: [{}, { index: [] }, { index: { id: 5 } }] },
-                { validate: isGfxIndexSnapshot, invalid: [{ index: { GFX_icon: 'not an item' } }, { index: { GFX_icon: { file: 5 } } }, { index: {}, dlcIndex: [] }] },
-                { validate: isFocusIndexSnapshot, invalid: [{ index: { byFile: {} } }, { index: { byFile: {}, byId: { id: [5] } } }, { index: { byFile: {}, byId: {} }, dlcIndex: null }] },
+                { validate: isEventIndexSnapshot, invalid: [{}, { index: { id: 'events/a.txt' } },
+                    { files: [{ file: 'events/a.txt', token: '', items: [] }] },
+                    { files: [{ file: 'events/a.txt', token: 'v1', items: [5] }] },
+                ] },
+                { validate: (value: unknown) => isScriptIndexSnapshot(value, gfxSource), invalid: [
+                    { index: { GFX_icon: { file: 'a.gfx' } } }, { index: { byFile: {}, byId: {} } },
+                    { files: {} }, { files: [{ file: 3, entries: [] }] }, { files: [{ file: 'interface/a.gfx', entries: [1] }] },
+                    { files: [], dlcFiles: null }, { files: [], dlcFiles: [{ file: 'a' }] },
+                ] },
                 { validate: isLocalisationIndexSnapshot, invalid: [{ index: { l_korean: 'not a dictionary' } }, { index: { l_korean: { key: 5 } } }, { index: {}, fileIndexes: { 'file.yml': { l_korean: 'invalid' } } }] },
+                { validate: isWorkspaceLocalisationSnapshot, invalid: [{ index: {} }, { fileIndexes: [] }, { fileIndexes: { 'localisation/file.yml': { l_korean: { key: 5 } } } }] },
             ];
             for (const entry of cases) {
                 for (const invalid of entry.invalid) {

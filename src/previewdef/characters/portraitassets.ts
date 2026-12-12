@@ -87,7 +87,7 @@ async function getFallbackPortraitGfxFiles(): Promise<string[]> {
 
 async function getSpriteTextureFile(gfxFile: string, spriteName: string): Promise<string | undefined> {
     try {
-        const textureFilesBySprite = await getSpriteTextureFilesByGfxFile(gfxFile);
+        const textureFilesBySprite = await getSpriteTextureFilesByGfxFile(gfxFile, [spriteName]);
         return textureFilesBySprite[spriteName]?.replace(/\\+/g, '/');
     } catch {
         return undefined;

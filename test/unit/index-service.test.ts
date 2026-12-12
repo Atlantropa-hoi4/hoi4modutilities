@@ -42,7 +42,34 @@ const {
 } = require('../../src/services/indexService') as typeof import('../../src/services/indexService');
 nodeModule._load = originalLoad;
 
+function eventSnapshot(id: string) {
+    return { files: [{ file: 'events/sample.txt', token: 'v1', items: [id] }] };
+}
+
 describe('index service', () => {
+    it('waits for the current workspace if it changes while the global layer is still loading', async () => {
+        let workspaceBuilds = 0;
+        const global = createDeferred<string>();
+        const commits: string[] = [];
+        const target = {
+            statusMessage: 'Building', telemetryEvent: 'index',
+            commit: (snapshot: string) => commits.push(snapshot), reset: () => undefined,
+        };
+        const service = new IndexService({
+            workspace: { ...target, build: async () => 'workspace' + ++workspaceBuilds },
+            global: { ...target, build: async () => global.promise },
+        });
+        try {
+            const ready = service.warm(['workspace', 'global'], { showStatusBar: false });
+            await service.ensure('workspace', { showStatusBar: false });
+            service.invalidate('workspace');
+            global.resolve('global');
+            await ready;
+            assert.deepStrictEqual(commits, ['workspace1', 'global', 'workspace2']);
+            assert.ok(service.isReady('workspace'));
+        } finally { service.dispose(); }
+    });
+
     it('cancels an in-flight build without committing it and permits a fresh retry', async () => {
         const deferred = createDeferred<string>();
         const commits: string[] = [];
@@ -237,6 +264,8 @@ describe('index service', () => {
 
         const staleEnsure = service.ensure('workspace', { showStatusBar: false });
         assert.strictEqual(service.rebuildIfActive('workspace', { showStatusBar: false }), true);
+        assert.strictEqual(service.isActive('workspace'), true);
+        assert.strictEqual(service.rebuildIfActive('workspace', { showStatusBar: false }), true);
         assert.strictEqual(resetCount, 1);
         await waitForMicrotasks();
         assert.strictEqual(builds.length, 2);
@@ -247,14 +276,91 @@ describe('index service', () => {
         assert.deepStrictEqual(commits, ['current']);
     });
 
+    it('does not restart a deferred rebuild after cancellation or disposal', async () => {
+        let builds = 0;
+        const service = new IndexService({
+            workspace: {
+                build: async () => ++builds,
+                commit: () => undefined, reset: () => undefined,
+                statusMessage: 'Building', telemetryEvent: 'workspaceIndex',
+            },
+        });
+        for (const cancel of [() => service.cancel('workspace'), () => service.dispose()]) {
+            await service.ensure('workspace', { showStatusBar: false });
+            const before = builds;
+            assert.ok(service.rebuildIfActive('workspace', { showStatusBar: false }));
+            cancel();
+            await waitForMicrotasks();
+            assert.strictEqual(service.isActive('workspace'), false);
+            assert.strictEqual(builds, before);
+        }
+    });
+
+    it('does not let a superseded caller restart a cancelled rebuild', async () => {
+        for (const started of [false, true]) {
+            const first = createDeferred<string>();
+            const second = createDeferred<string>();
+            const commits: string[] = [];
+            let calls = 0;
+            const service = new IndexService({ workspace: {
+                build: async () => {
+                    calls++;
+                    if (calls === 1) { return first.promise; }
+                    if (started && calls === 2) { return second.promise; }
+                    return 'retry';
+                },
+                commit: (value: string) => commits.push(value), reset: () => undefined,
+                statusMessage: 'Building', telemetryEvent: 'workspaceIndex',
+            } });
+            try {
+                const pending = service.ensure('workspace', { showStatusBar: false });
+                service.rebuildIfActive('workspace', { showStatusBar: false });
+                if (started) { await waitForMicrotasks(); }
+                const beforeCancel = calls;
+                service.cancel('workspace');
+                second.resolve('cancelled');
+                await waitForMicrotasks();
+                first.resolve('stale');
+                await assert.rejects(pending, /cancelled/);
+                assert.strictEqual(calls, beforeCancel);
+                assert.deepStrictEqual(commits, []);
+                await service.ensure('workspace', { showStatusBar: false });
+                assert.deepStrictEqual(commits, ['retry']);
+            } finally { service.dispose(); }
+        }
+    });
+
+    it('respects cancellation of a restarted layer while warming a slower layer', async () => {
+        const global = createDeferred<string>();
+        let builds = 0;
+        const common = {
+            commit: () => undefined, reset: () => undefined,
+            statusMessage: 'Building', telemetryEvent: 'index',
+        };
+        const service = new IndexService({
+            workspace: { ...common, build: async () => String(++builds) },
+            global: { ...common, build: async () => global.promise },
+        });
+        try {
+            const pending = service.warm(['workspace', 'global'], { showStatusBar: false });
+            await service.ensure('workspace');
+            service.rebuildIfActive('workspace', { showStatusBar: false });
+            service.cancel('workspace');
+            global.resolve('global');
+            await assert.rejects(pending, /cancelled/);
+            assert.strictEqual(builds, 1);
+            assert.strictEqual(service.isReady('global'), true);
+        } finally { service.dispose(); }
+    });
+
     it('publishes the exact usable snapshot and settles ensure/warm before a held storage save', async () => {
         await withCachePersistence(async harness => {
-            const snapshot = { index: { id: { l_korean: '실제 값', l_english: 'real value' } } };
+            const snapshot = { index: { l_korean: { id: '실제 값' }, l_english: { id: 'real value' } } };
             let visible: typeof snapshot | undefined;
             const service = new IndexService({ workspace: {
                 cache: { folder: 'localisation', extension: '.yml', layer: 'workspace' },
                 validateCacheSnapshot: (value): value is typeof snapshot => isLocalisationIndexSnapshot(value)
-                    && typeof value.index.id?.l_korean === 'string' && typeof value.index.id?.l_english === 'string',
+                    && typeof value.index.l_korean?.id === 'string' && typeof value.index.l_english?.id === 'string',
                 build: async () => snapshot, commit: value => { visible = value; }, reset: () => { visible = undefined; },
                 statusMessage: 'Building', telemetryEvent: 'workspace',
             } });
@@ -263,7 +369,7 @@ describe('index service', () => {
                 assert.strictEqual(service.isReady('workspace'), true);
                 assert.strictEqual(visible, snapshot);
                 assert.ok(visible);
-                assert.strictEqual(visible.index.id.l_korean, '실제 값');
+                assert.strictEqual(visible.index.l_korean.id, '실제 값');
                 await service.warm(['workspace'], { showStatusBar: false });
                 await harness.entered.promise;
                 assert.strictEqual(harness.saves[0].value, snapshot);
@@ -278,15 +384,34 @@ describe('index service', () => {
         });
     });
 
+    it('cancels persistence before an incremental edit mutates the published snapshot', async () => {
+        await withCachePersistence(async harness => {
+            const snapshot = eventSnapshot('original');
+            const service = new IndexService({ workspace: {
+                cache: { folder: 'events', extension: '.txt', layer: 'workspace' },
+                validateCacheSnapshot: isEventIndexSnapshot,
+                build: async () => snapshot, commit: () => undefined, reset: () => undefined,
+                statusMessage: 'Building', telemetryEvent: 'workspace',
+            } });
+            try {
+                await service.ensure('workspace', { showStatusBar: false });
+                service.cancelPendingSave('workspace');
+                snapshot.files[0].items[0] = 'edited';
+                await new Promise<void>(resolve => setImmediate(resolve));
+                assert.strictEqual(service.isReady('workspace'), true);
+                assert.deepStrictEqual(harness.saves, []);
+            } finally { service.dispose(); }
+        });
+    });
+
     it('aborts detached saves on invalidation/disposal and only publishes the latest in-memory generation', async () => {
         await withCachePersistence(async harness => {
             let builds = 0;
-            const snapshots = [{ index: { current: 'old' } }, { index: { current: 'new' } }];
+            const snapshots = [eventSnapshot('old'), eventSnapshot('new')];
             const commits: typeof snapshots = [];
             const service = new IndexService({ workspace: {
-                cache: { folder: 'localisation', extension: '.yml', layer: 'workspace' },
-                validateCacheSnapshot: (value): value is (typeof snapshots)[number] => isEventIndexSnapshot(value)
-                    && typeof value.index.current === 'string',
+                cache: { folder: 'events', extension: '.txt', layer: 'all' },
+                validateCacheSnapshot: isEventIndexSnapshot,
                 build: async () => snapshots[builds++], commit: value => commits.push(value), reset: () => undefined,
                 statusMessage: 'Building', telemetryEvent: 'workspace',
             } });
@@ -336,7 +461,7 @@ describe('index service', () => {
             const service = new IndexService({ workspace: {
                 cache: { folder: 'events', extension: '.txt', layer: 'all' },
                 validateCacheSnapshot: isEventIndexSnapshot,
-                build: async () => ({ index: { id: 'value' } }), commit: () => undefined, reset: () => undefined,
+                build: async () => eventSnapshot('value'), commit: () => undefined, reset: () => undefined,
                 statusMessage: 'Building', telemetryEvent: 'workspace',
             } });
             await service.ensure('workspace', { showStatusBar: false });
@@ -350,12 +475,10 @@ describe('index service', () => {
 
     it('validates cache target schemas before committing and rebuilds malformed persisted snapshots', async () => {
         await withCachePersistence(async harness => {
-            const rebuiltIndex: Record<string, string> = Object.create(null);
-            rebuiltIndex['namespace.1'] = 'events/sample.txt';
-            const rebuilt = { index: rebuiltIndex };
-            const commits: { index: Record<string, string> }[] = [];
+            const rebuilt = eventSnapshot('namespace.1');
+            const commits: (typeof rebuilt)[] = [];
             let builds = 0;
-            const service = new IndexService<{ index: Record<string, string> }>({ events: {
+            const service = new IndexService<typeof rebuilt>({ events: {
                 cache: { folder: 'events', extension: '.txt', layer: 'all' },
                 validateCacheSnapshot: isEventIndexSnapshot,
                 build: async () => { builds++; return rebuilt; },
@@ -363,7 +486,8 @@ describe('index service', () => {
                 statusMessage: 'Building', telemetryEvent: 'events',
             } });
             try {
-                for (const malformed of [{}, { index: [] }, { index: { id: 7 } }, { index: { id: { file: 'wrong target' } } }]) {
+                for (const malformed of [{}, { index: { id: 'events/legacy.txt' } }, { files: [{}] },
+                    { files: [{ file: 'events/sample.txt', token: 'v1', items: [7] }] }]) {
                     harness.cached = malformed;
                     service.invalidate('events');
                     await service.ensure('events', { showStatusBar: false });
@@ -377,11 +501,11 @@ describe('index service', () => {
 
     it('commits a validated real event cache without rebuilding or fabricating a replacement snapshot', async () => {
         await withCachePersistence(async harness => {
-            const cached = { index: { 'namespace.1': 'events/sample.txt' } };
+            const cached = eventSnapshot('namespace.1');
             harness.cached = cached;
             let builds = 0;
-            let visible: { index: Record<string, string> } | undefined;
-            const service = new IndexService<{ index: Record<string, string> }>({ events: {
+            let visible: typeof cached | undefined;
+            const service = new IndexService<typeof cached>({ events: {
                 cache: { folder: 'events', extension: '.txt', layer: 'all' },
                 validateCacheSnapshot: isEventIndexSnapshot,
                 build: async () => { builds++; return cached; },

@@ -1,4 +1,6 @@
 import * as assert from 'assert';
+import { randomUUID } from 'node:crypto';
+import { unlink, writeFile } from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { Commands, ViewType, WebviewType } from '../../src/constants';
 import { parseHoi4File } from '../../src/hoiformat/hoiparser';
@@ -8,6 +10,7 @@ import { buildTechnologyPositionTextChanges } from '../../src/previewdef/technol
 import { buildTechnologyWorkspaceEdit } from '../../src/previewdef/technology/editworkspace';
 import { getMiosFromFile } from '../../src/previewdef/mio/schema';
 import { buildMioWorkspaceEdit } from '../../src/previewdef/mio/editworkspace';
+import { findEventFiles, registerEventIndex } from '../../src/util/eventIndex';
 import { isHoi4FormatterIgnored } from '../../src/util/formatterIgnore';
 import { waitFor } from '../testUtils';
 import * as path from 'node:path';
@@ -57,6 +60,7 @@ type FocusPreviewDiagnostics = {
 
 type FocusPreviewWebviewTiming = {
     stage?: string;
+    documentVersion?: number;
     payloadBytes?: number;
     applyMs?: number;
     rebuildMs?: number;
@@ -67,6 +71,7 @@ async function waitForFocusPreviewState(uri: vscode.Uri, expected: {
     treeId: string;
     treeCount: number;
     focusCount: number;
+    documentVersion?: number;
 }): Promise<FocusPreviewDiagnostics> {
     let diagnostics: FocusPreviewDiagnostics | undefined;
     await waitFor(async () => {
@@ -86,6 +91,9 @@ async function waitForFocusPreviewState(uri: vscode.Uri, expected: {
             && diagnostics?.renderedFocusHitCount === expected.focusCount
             && (diagnostics?.currentCanvasWidth ?? 0) > 0
             && (diagnostics?.currentCanvasHeight ?? 0) > 0
+            && (expected.documentVersion === undefined || timings.some(timing =>
+                timing.documentVersion === expected.documentVersion
+                && (timing.stage === 'contentUpdated' || timing.stage === 'visibleAssetsApplied')))
             && timings.some(timing => timing.stage === 'firstScenePainted'
                 && (timing.payloadBytes ?? -1) >= 0
                 && (timing.sinceLoadMs ?? -1) >= 0);
@@ -155,6 +163,33 @@ suite('extension smoke', () => {
             png.data = Buffer.from(surface.getFullRgba());
             assert.deepStrictEqual(Buffer.from(result.pngBytes), PNG.sync.write(png));
         } finally { service.dispose(); }
+    });
+
+    test('updates the event index when another program creates, edits and removes a file', async () => {
+        const root = vscode.workspace.workspaceFolders?.[0]?.uri;
+        assert.ok(root);
+        const namespace = 'watch_' + randomUUID().replace(/-/g, '');
+        const file = `events/${namespace}.txt`;
+        const target = vscode.Uri.joinPath(root, file).fsPath;
+        const content = (id: number) => `add_namespace = ${namespace}\ncountry_event = { id = ${namespace}.${id} }\n`;
+        const lookup = (id: number) => findEventFiles([`${namespace}.${id}`]);
+        const registration = registerEventIndex();
+        try {
+            assert.deepStrictEqual(await lookup(1), []);
+            // Use the filesystem directly so editor events cannot hide a broken watcher.
+            await writeFile(target, content(1), { flag: 'wx' });
+            try {
+                await waitFor(async () => (await lookup(1))[0] === file);
+                await writeFile(target, content(2));
+                await waitFor(async () => (await lookup(2))[0] === file);
+                assert.deepStrictEqual(await lookup(1), []);
+            } finally {
+                await unlink(target);
+            }
+            await waitFor(async () => (await lookup(2)).length === 0);
+        } finally {
+            registration.dispose();
+        }
     });
 
     test('skips vanilla-derived folders while vanilla file skipping is on by default', () => {
@@ -377,7 +412,7 @@ suite('extension smoke', () => {
         assert.strictEqual(document.getText(), original);
     });
 
-    test('reopens the authored multi-tree focus preview with identical selection and rendered counts', async () => {
+    test('retains the selected tree and mounted cards when reopening and moving a focus', async () => {
         const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri;
         assert.ok(workspaceRoot);
 
@@ -400,7 +435,7 @@ suite('extension smoke', () => {
         assert.strictEqual(await vscode.window.tabGroups.close(previewTab), true);
         await waitFor(() => !hasPreviewTab(WebviewType.Preview, 'HOI4: multi-tree-preview.txt'), 10000);
 
-        await vscode.window.showTextDocument(document);
+        const editor = await vscode.window.showTextDocument(document);
         await vscode.commands.executeCommand(Commands.Preview);
         await waitFor(() => hasPreviewTab(WebviewType.Preview, 'HOI4: multi-tree-preview.txt'), 30000);
         const after = await waitForFocusPreviewState(fixtureUri, expected);
@@ -418,6 +453,21 @@ suite('extension smoke', () => {
             'currentCanvasHeight',
         ] as const) {
             assert.strictEqual(after[key], before[key], `expected ${key} to remain stable after reopening`);
+        }
+
+        // Moving a focus reuses existing cards. Wait for the edit's acknowledgement
+        // so the preceding snapshot cannot satisfy the mounted count assertion.
+        const original = document.getText();
+        const result = buildFocusPositionWorkspaceEdit(document, 'FIXTURE_TRAINING_PLAN', 3, 1);
+        assert.ifError(result.error);
+        assert.ok(result.edit);
+        assert.strictEqual(await vscode.workspace.applyEdit(result.edit), true);
+        try {
+            await waitForFocusPreviewState(fixtureUri, { ...expected, documentVersion: document.version });
+        } finally {
+            await vscode.window.showTextDocument(document, editor.viewColumn);
+            await vscode.commands.executeCommand('undo');
+            await waitFor(() => !document.isDirty && document.getText() === original, 5000);
         }
     });
 

@@ -197,43 +197,42 @@ const eventEffectDefSchema: SchemaDef<EventEffectDef> = {
     random_days: "number",
 };
 
-export function getEvents(node: Node, filePath: string): HOIEvents {
+const eventTypes: readonly HOIEventType[] = ['country', 'news', 'state', 'unit_leader', 'operative_leader'];
+const eventKeys = eventTypes.map(type => `${type}_event`);
+type EventIdentity = Pick<HOIEvent, 'id' | 'namespace' | 'type'>;
+
+function groupEvents<T>(node: Node, project: (definition: HOIPartial<EventDef>, identity: EventIdentity) => T): Record<string, T[]> {
     const eventFile = convertNodeToJson<EventFile>(node, eventFileSchema);
-    const eventItemsByNamespace: Record<string, HOIEvent[]> = {};
+    const groups: Record<string, T[]> = Object.create(null);
     for (const namespace of eventFile.add_namespace) {
-        if (namespace) {
-            eventItemsByNamespace[namespace] = [];
+        if (namespace) { groups[namespace] = []; }
+    }
+    for (const type of eventTypes) {
+        for (const definition of eventFile[`${type}_event`]) {
+            const { id } = definition;
+            if (!id) { continue; }
+            const namespace = id.split('.')[0];
+            const item = project(definition, { id, namespace, type });
+            groups[namespace]?.push(item);
         }
     }
+    return groups;
+}
 
+/** Indexing needs the same namespaces and IDs as the preview, without materializing effects and conditions. */
+export function extractEventIds(node: Node): string[] {
+    return Object.values(groupEvents(node, (_, identity) => identity.id)).flat();
+}
+
+export function getEvents(node: Node, filePath: string): HOIEvents {
     const conditionExprs: ConditionItem[] = [];
-    fillEvents(eventFile.country_event, 'country', filePath, eventItemsByNamespace, conditionExprs);
-    fillEvents(eventFile.news_event, 'news', filePath, eventItemsByNamespace, conditionExprs);
-    fillEvents(eventFile.state_event, 'state', filePath, eventItemsByNamespace, conditionExprs);
-    fillEvents(eventFile.unit_leader_event, 'unit_leader', filePath, eventItemsByNamespace, conditionExprs);
-    fillEvents(eventFile.operative_leader_event, 'operative_leader', filePath, eventItemsByNamespace, conditionExprs);
+    const eventItemsByNamespace = groupEvents(node, (definition, identity) =>
+        convertEvent(definition, filePath, identity, conditionExprs));
 
     return {
         eventItemsByNamespace,
         conditionExprs: uniqBy(conditionExprs, e => e.scopeName + '@' + e.nodeContent),
     };
-}
-function fillEvents(
-    eventDefs: HOIPartial<EventDef>[],
-    type: HOIEventType,
-    filePath: string,
-    eventItemsByNamespace: Record<string, HOIEvent[]>,
-    conditionExprs: ConditionItem[],
-) {
-    for (const eventDef of eventDefs) {
-        const converted = convertEvent(eventDef, filePath, type, conditionExprs);
-        if (converted) {
-            const listOfNamespace = eventItemsByNamespace[converted.namespace];
-            if (listOfNamespace) {
-                listOfNamespace.push(converted);
-            }
-        }
-    }
 }
 
 function eventTypeToScopeType(eventType: HOIEventType): ScopeType {
@@ -252,19 +251,13 @@ function eventTypeToScopeType(eventType: HOIEventType): ScopeType {
     }
 }
 
-function convertEvent<T extends HOIEventType>(
+function convertEvent(
     eventDef: HOIPartial<EventDef>,
     file: string,
-    type: T,
+    { id, namespace, type }: EventIdentity,
     conditionExprs: ConditionItem[],
-): HOIEvent & { type: T } | undefined {
-    if (!eventDef.id) {
-        return undefined;
-    }
-
-    const id = eventDef.id;
+): HOIEvent {
     const title = eventDef.title ?? (id + '.t');
-    const namespace = id.split('.')[0] ?? '';
     const picture = eventDef.picture;
 
     const scopeType = eventTypeToScopeType(type);
@@ -332,7 +325,7 @@ function convertOption(optionRaw: Raw | undefined, scope: Scope, conditionExprs:
     // excluded at the top level of the block, which is where they can appear -- a `trigger` nested
     // inside an effect is a different key and stays.
     const effect = extractEffectValue(optionRaw._raw.value, scope, optionOwnKeys);
-    const childEventItems = findGuardedEffectItems(effect.effect, eventTypes);
+    const childEventItems = findGuardedEffectItems(effect.effect, eventKeys);
     const childEvents = childEventItems
         .map(effectItemToChildEvent)
         .filter((e): e is ChildEvent => e !== undefined);
@@ -373,8 +366,6 @@ function convertOption(optionRaw: Raw | undefined, scope: Scope, conditionExprs:
 }
 
 const optionOwnKeys = ['name', 'trigger', 'ai_chance', 'original_recipient_only'];
-
-const eventTypes = ['country_event', 'news_event', 'state_event', 'unit_leader_event', 'operative_leader_event'];
 
 function effectItemToChildEvent(guarded: GuardedEffectItem): ChildEvent | undefined {
     const { item, condition, possibility } = guarded;

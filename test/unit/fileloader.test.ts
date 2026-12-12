@@ -663,6 +663,20 @@ describe('fileloader mod root helpers', () => {
         });
     }
 
+    it('lists a workspace that is also the selected mod root only once', async () => {
+        const root = path.join('C:', 'shared-root-listing');
+        const folder = normalizeMockPath(path.join(root, 'interface'));
+        mockWorkspaceFolders.push({ uri: createMockUri(root) });
+        mockConfigurationModFile = path.join(root, 'descriptor.mod');
+        mockFiles.add(normalizeMockPath(mockConfigurationModFile));
+        mockReadContents.set(normalizeMockPath(mockConfigurationModFile), 'name = "Shared"');
+        mockDirectories.add(normalizeMockPath(root));
+        mockDirectories.add(folder);
+        mockDirectoryEntries.set(folder, [['shared.gfx', 1]]);
+        assert.deepStrictEqual(await listFilesFromModOrHOI4('interface', { hoi4: false, dlc: false }), ['shared.gfx']);
+        assert.strictEqual(mockDirectoryReadCounts.get(folder), 1);
+    });
+
     it('keeps complete large directory listings without argument-count limits', async () => {
         const root = path.join('C:', 'large-listing-workspace');
         const folder = normalizeMockPath(path.join(root, 'interface'));

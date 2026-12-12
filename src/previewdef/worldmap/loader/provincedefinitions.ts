@@ -1,15 +1,14 @@
 import { readFileFromModOrHOI4 } from "../../../util/fileloader";
 import { localize } from "../../../util/i18n";
-import { ProgressReporter, ProvinceDefinition, WorldMapWarning } from "../definitions";
+import type { ProgressReporter, ProvinceDefinition } from "../definitions";
 import { FileLoader, LoadResultOD } from "./common";
-import { getLocalisedTextQuickIfReady } from "../../../util/localisationIndex";
+import { createLocalisedTextQuickIfReadyResolver } from "../../../util/localisationIndex";
 
 export class DefinitionsLoader extends FileLoader<ProvinceDefinition[]> {
     protected async loadFromFile(): Promise<LoadResultOD<ProvinceDefinition[]>> {
-        const warnings: WorldMapWarning[] = [];
         return {
-            result: await loadDefinitions(this.file, e => this.fireOnProgressEvent(e), warnings),
-            warnings,
+            result: await loadDefinitions(this.file, e => this.fireOnProgressEvent(e)),
+            warnings: [],
         };
     }
 
@@ -18,18 +17,21 @@ export class DefinitionsLoader extends FileLoader<ProvinceDefinition[]> {
     }
 }
 
-async function loadDefinitions(definitionsFile: string, progressReporter: ProgressReporter, warnings: WorldMapWarning[]): Promise<ProvinceDefinition[]> {
+async function loadDefinitions(definitionsFile: string, progressReporter: ProgressReporter): Promise<ProvinceDefinition[]> {
     await progressReporter(localize('worldmap.progress.loadingprovincedef', 'Loading province definitions...'));
 
     const [definitionsBuffer] = await readFileFromModOrHOI4(definitionsFile);
-    const definition = definitionsBuffer.toString().split(/(?:\r\n|\n|\r)/)
-        .map((line, index) => ({ row: line.split(/[,;]/), lineNumber: index }))
-        .filter(value => value.row.length >= 8);
-
-    return definition.map(({ row, lineNumber }) => convertRowToProvince(row, lineNumber, warnings));
+    const resolveText = createLocalisedTextQuickIfReadyResolver();
+    const definitions: ProvinceDefinition[] = [];
+    const lines = definitionsBuffer.toString().split(/(?:\r\n|\n|\r)/);
+    for (let lineNumber = 0; lineNumber < lines.length; lineNumber++) {
+        const row = lines[lineNumber].split(/[,;]/);
+        if (row.length >= 8) { definitions.push(convertRowToProvince(row, lineNumber, resolveText)); }
+    }
+    return definitions;
 }
 
-function convertRowToProvince(row: string[], lineNumber: number, warnings: WorldMapWarning[]): ProvinceDefinition {
+function convertRowToProvince(row: string[], lineNumber: number, resolveText: (key: string) => string | undefined): ProvinceDefinition {
     const id = parseInt(row[0]);
     const r = parseInt(row[1]);
     const g = parseInt(row[2]);
@@ -39,7 +41,7 @@ function convertRowToProvince(row: string[], lineNumber: number, warnings: World
 
     return {
         id,
-        localisedName: getLocalisedTextQuickIfReady(`VICTORY_POINTS_${id}`),
+        localisedName: resolveText(`VICTORY_POINTS_${id}`),
         color: (r << 16) | (g << 8) | b,
         type,
         coastal: row[5].trim().toLowerCase() === 'true',

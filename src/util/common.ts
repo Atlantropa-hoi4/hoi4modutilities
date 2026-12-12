@@ -1,4 +1,4 @@
-import { debounce, DebounceSettings } from 'lodash';
+import { TaskQueue } from './taskQueue';
 
 export interface NumberSize {
     width: number;
@@ -78,28 +78,6 @@ export function slice<T>(array: T[] | undefined, start: number, end: number): T[
     }
 }
 
-export function debounceByInput<TI extends unknown[]>(func: (...input: TI) => unknown, keySelector: (...input: TI) => string, wait?: number, debounceSettings?: DebounceSettings): (...input: TI) => void {
-    const cachedMethods: Record<string, (input: TI) => void> = {};
-    
-    function result(...input: TI): void {
-        const key = keySelector(...input);
-        const method = cachedMethods[key];
-        if (method) {
-            method(input);
-            return;
-        }
-
-        const newMethod = debounce((input2) => {
-            delete cachedMethods[key];
-            void func(...input2);
-        }, wait, debounceSettings);
-        cachedMethods[key] = newMethod;
-        newMethod(input);
-    }
-
-    return result;
-}
-
 export async function mapWithConcurrency<T, R>(
     items: readonly T[],
     concurrency: number,
@@ -111,14 +89,21 @@ export async function mapWithConcurrency<T, R>(
 
     const results = new Array<R>(items.length);
     let nextIndex = 0;
+    let stopped = false;
     const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-        while (true) {
+        while (!stopped) {
             const index = nextIndex++;
             if (index >= items.length) {
                 return;
             }
 
-            results[index] = await mapper(items[index], index);
+            try {
+                results[index] = await mapper(items[index], index);
+            } catch (error) {
+                // Already running calls may finish, but a failed batch must not start more work.
+                stopped = true;
+                throw error;
+            }
         }
     });
 
@@ -126,27 +111,45 @@ export async function mapWithConcurrency<T, R>(
     return results;
 }
 
-export function createConcurrencyLimiter(concurrency: number): <T>(task: () => Promise<T>) => Promise<T> {
+export function createConcurrencyLimiter(concurrency: number): <T>(task: () => Promise<T>, signal?: AbortSignal) => Promise<T> {
     if (!Number.isSafeInteger(concurrency) || concurrency <= 0) {
         throw new Error('concurrency must be a positive safe integer');
     }
 
     let activeCount = 0;
-    const queuedTasks: Array<() => void> = [];
+    const queuedTasks = new TaskQueue();
 
-    return async function runWithConcurrencyLimit<T>(task: () => Promise<T>): Promise<T> {
+    return async function runWithConcurrencyLimit<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+        signal?.throwIfAborted();
         if (activeCount >= concurrency) {
-            await new Promise<void>(resolve => queuedTasks.push(resolve));
+            await new Promise<void>((resolve, reject) => {
+                if (!signal) {
+                    queuedTasks.push({ start: resolve });
+                    return;
+                }
+                const entry = { start() {
+                    signal.removeEventListener('abort', cancel);
+                    resolve();
+                } };
+                const cancel = () => {
+                    queuedTasks.remove(entry);
+                    reject(signal.reason);
+                };
+                queuedTasks.push(entry);
+                signal.addEventListener('abort', cancel, { once: true });
+            });
         } else {
             activeCount += 1;
         }
 
         try {
+            // The operation may be cancelled between admission and the await continuation.
+            signal?.throwIfAborted();
             return await task();
         } finally {
             const nextTask = queuedTasks.shift();
             if (nextTask) {
-                nextTask();
+                nextTask.start();
             } else {
                 activeCount -= 1;
             }

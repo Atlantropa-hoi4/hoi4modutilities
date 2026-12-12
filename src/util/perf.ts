@@ -16,6 +16,7 @@ export interface PerfCounter {
 }
 
 const maxEntries = 200;
+const maxCounters = 512;
 const entries: PerfEntry[] = [];
 const counters = new Map<string, PerfCounter>();
 
@@ -91,9 +92,17 @@ export function incrementPerfCounter(label: string, tags: PerfTags = {}, delta: 
     const existing = counters.get(key);
     if (existing) {
         existing.count += delta;
+        if (counters.size === maxCounters) {
+            counters.delete(key);
+            counters.set(key, existing);
+        }
         return;
     }
 
+    // A long-lived extension host must not retain every distinct tag combination.
+    if (counters.size === maxCounters) {
+        counters.delete(counters.keys().next().value!);
+    }
     counters.set(key, {
         label,
         tags: normalizedTags,

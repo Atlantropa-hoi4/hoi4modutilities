@@ -3,11 +3,11 @@ import { localizer } from './localizer';
 import { sendEvent } from '../util/telemetry';
 import { incrementPerfCounter, measureAsync } from '../util/perf';
 import { indexCacheUri, indexFingerprint, readIndexCache, saveIndexCache } from './indexCache';
-import type { IndexCacheSpec } from './indexCache';
+import type { IndexCacheSpec, IndexSourceFile } from './indexCache';
 import { Commands } from '../constants';
 
 interface IndexTargetBase<TSnapshot> {
-    build(estimatedSize: [number], signal: AbortSignal): Promise<TSnapshot>;
+    build(estimatedSize: [number], signal: AbortSignal, sources?: readonly IndexSourceFile[]): Promise<TSnapshot>;
     commit(snapshot: TSnapshot): void;
     reset(): void;
     statusMessage: string;
@@ -25,7 +25,7 @@ interface IndexTask {
     controller: AbortController;
 }
 
-const liveBuilds = new Set<{ label: string; phase: string; size: [number]; controller: AbortController }>();
+const liveBuilds = new Set<{ label: string; phase: string; size: [number]; cancel(): void }>();
 const indexServices = new Set<IndexService<unknown>>();
 
 export function registerIndexServiceLifecycle(): { dispose(): void } {
@@ -49,7 +49,7 @@ export function registerIndexCommands(): vscode.Disposable {
             const options = [...liveBuilds].map(build => ({ label: localizer.t(build.label), build }));
             if (!options.length) { await vscode.window.showInformationMessage(localizer.t('No index build is running.')); return; }
             const selected = await vscode.window.showQuickPick(options, { placeHolder: localizer.t('Choose an index build to cancel') });
-            selected?.build.controller.abort(new IndexBuildCancelledError());
+            selected?.build.cancel();
         }),
     );
 }
@@ -57,7 +57,9 @@ export function registerIndexCommands(): vscode.Disposable {
 export class IndexService<TSnapshot> {
     private readonly readyTargets = new Set<string>();
     private readonly tasks = new Map<string, IndexTask>();
+    private readonly scheduledRebuilds = new Map<string, number>();
     private readonly generations = new Map<string, number>();
+    private readonly cancelledThrough = new Map<string, number>();
     private readonly saves = new Map<string, { controller: AbortController; promise: Promise<void> }>();
     private disposed = false;
 
@@ -67,6 +69,7 @@ export class IndexService<TSnapshot> {
 
     public ensure(targetId: string, options?: { showStatusBar?: boolean }): Promise<void> {
         if (this.disposed) { return Promise.reject(new IndexBuildCancelledError()); }
+        this.scheduledRebuilds.delete(targetId);
         if (this.readyTargets.has(targetId)) {
             incrementPerfCounter('index.ensure.ready', { target: targetId });
             return Promise.resolve();
@@ -82,16 +85,24 @@ export class IndexService<TSnapshot> {
         const target = this.targets[targetId];
         const estimatedSize: [number] = [0];
         const controller = new AbortController();
-        const live = { label: target.statusMessage, phase: 'Building', size: estimatedSize, controller };
+        const live = {
+            label: target.statusMessage, phase: 'Building', size: estimatedSize,
+            cancel: () => {
+                // The user may still have the picker open when a replacement build starts.
+                if (this.tasks.get(targetId)?.controller === controller) { this.cancel(targetId); }
+            },
+        };
         liveBuilds.add(live);
+        controller.signal.addEventListener('abort', () => liveBuilds.delete(live), { once: true });
         let persistence: { uri: vscode.Uri; fingerprint: string; snapshot: TSnapshot } | undefined;
         const buildTask = measureAsync('index.build', { target: targetId }, async () => {
             const cacheUri = target.cache ? indexCacheUri(target.telemetryEvent) : undefined;
             let fingerprint: string | undefined;
+            let sources: readonly IndexSourceFile[] | undefined;
             if (cacheUri && target.cache) {
                 live.phase = 'Checking cache';
                 try {
-                    fingerprint = await indexFingerprint(target.cache, controller.signal);
+                    fingerprint = await indexFingerprint(target.cache, controller.signal, files => { sources = files; });
                     const cached = await readIndexCache(cacheUri, fingerprint, controller.signal);
                     if (cached !== undefined && target.validateCacheSnapshot(cached)) {
                         controller.signal.throwIfAborted();
@@ -104,7 +115,7 @@ export class IndexService<TSnapshot> {
                 } catch { controller.signal.throwIfAborted(); }
             }
             live.phase = 'Building';
-            const result = await target.build(estimatedSize, controller.signal);
+            const result = await target.build(estimatedSize, controller.signal, sources);
             controller.signal.throwIfAborted();
             if (cacheUri && fingerprint && target.cache && this.getGeneration(targetId) === generation) {
                 live.phase = 'Checking sources';
@@ -130,6 +141,7 @@ export class IndexService<TSnapshot> {
                 snapshot = await buildTask;
                 controller.signal.throwIfAborted();
             } catch (e) {
+                this.throwIfCancelled(targetId, generation);
                 if (this.getGeneration(targetId) !== generation) {
                     return this.ensure(targetId, options);
                 }
@@ -137,6 +149,7 @@ export class IndexService<TSnapshot> {
             }
 
             if (this.getGeneration(targetId) !== generation) {
+                this.throwIfCancelled(targetId, generation);
                 return this.ensure(targetId, options);
             }
             target.commit(snapshot);
@@ -170,16 +183,24 @@ export class IndexService<TSnapshot> {
         return task;
     }
 
-    public async warm(targetIds: string[], options?: { showStatusBar?: boolean }): Promise<void> {
-        await Promise.all(targetIds.map(targetId => this.ensure(targetId, options)));
+    public async warm(targetIds: readonly string[], options?: { showStatusBar?: boolean }): Promise<void> {
+        // A fast layer may have been invalidated while another was still building.
+        let pending = targetIds.filter(id => !this.isReady(id));
+        if (!pending.length) { return; }
+        const requested = new Map(targetIds.map(id => [id, this.getGeneration(id)]));
+        while (pending.length) {
+            await Promise.all(pending.map(id => this.ensure(id, options)));
+            pending = targetIds.filter(id => !this.isReady(id));
+            for (const id of pending) { this.throwIfCancelled(id, requested.get(id)!); }
+        }
     }
 
     public invalidate(targetId: string): void {
         incrementPerfCounter('index.invalidate', { target: targetId });
+        this.scheduledRebuilds.delete(targetId);
         const target = this.targets[targetId];
         this.tasks.get(targetId)?.controller.abort();
-        this.saves.get(targetId)?.controller.abort();
-        this.saves.delete(targetId);
+        this.cancelPendingSave(targetId);
         target.reset();
         this.readyTargets.delete(targetId);
         this.tasks.delete(targetId);
@@ -190,21 +211,38 @@ export class IndexService<TSnapshot> {
         return this.readyTargets.has(targetId);
     }
 
+    public cancelPendingSave(targetId: string): void {
+        this.saves.get(targetId)?.controller.abort();
+        this.saves.delete(targetId);
+    }
+
     public cancel(targetId: string): void {
+        // Invalidation follows the latest generation. Explicit cancellation also stops
+        // callers from earlier generations that have not finished unwinding yet.
+        const generation = this.getGeneration(targetId);
+        this.cancelledThrough.set(targetId, generation);
+        this.generations.set(targetId, generation + 1);
+        this.scheduledRebuilds.delete(targetId);
         this.tasks.get(targetId)?.controller.abort(new IndexBuildCancelledError());
-        this.saves.get(targetId)?.controller.abort(new IndexBuildCancelledError());
+        this.tasks.delete(targetId);
+        this.cancelPendingSave(targetId);
     }
 
     public isActive(targetId: string): boolean {
-        return this.readyTargets.has(targetId) || this.tasks.has(targetId);
+        return this.readyTargets.has(targetId) || this.tasks.has(targetId) || this.scheduledRebuilds.has(targetId);
     }
 
     public rebuildIfActive(targetId: string, options?: { showStatusBar?: boolean }): boolean {
+        // Keep the target active between related file events and their deferred rebuild.
+        if (this.scheduledRebuilds.has(targetId)) { return true; }
         if (!this.isActive(targetId)) {
             return false;
         }
         this.invalidate(targetId);
+        const generation = this.getGeneration(targetId);
+        this.scheduledRebuilds.set(targetId, generation);
         queueMicrotask(() => {
+            if (this.scheduledRebuilds.get(targetId) !== generation) { return; }
             void this.ensure(targetId, options).catch(reason => {
                 if (!(reason instanceof IndexBuildCancelledError)) { console.error(reason); }
             });
@@ -221,5 +259,9 @@ export class IndexService<TSnapshot> {
 
     private getGeneration(targetId: string): number {
         return this.generations.get(targetId) ?? 0;
+    }
+
+    private throwIfCancelled(targetId: string, generation: number): void {
+        if (generation <= (this.cancelledThrough.get(targetId) ?? -1)) { throw new IndexBuildCancelledError(); }
     }
 }

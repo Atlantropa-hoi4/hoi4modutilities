@@ -1,9 +1,29 @@
 import * as assert from 'assert';
 import { parseHoi4File } from '../../src/hoiformat/hoiparser';
-import { getEvents } from '../../src/previewdef/event/schema';
+import { extractEventIds, getEvents } from '../../src/previewdef/event/schema';
 import { readFixture } from '../testUtils';
 
 describe('event schema fixtures', () => {
+    it('indexes only declared top-level event IDs in the same namespace and type order as previews', () => {
+        const source = `
+            add_namespace = second
+            add_namespace = first
+            @event_id = first.1
+            news_event = { id = second.2 option = { country_event = { id = first.9 } } }
+            country_event = { id = @event_id }
+            state_event = { id = "first.3" }
+            unit_leader_event = { id = first.4 }
+            operative_leader_event = { id = second.5 }
+            country_event = { id = second.1 }
+            country_event = { id = undeclared.7 }
+            country_event = { title = no_id }
+        `;
+        const ids = extractEventIds(parseHoi4File(source, '', { keepTokens: false }));
+        assert.deepStrictEqual(ids, ['second.1', 'second.2', 'second.5', 'first.1', 'first.3', 'first.4']);
+        const preview = getEvents(parseHoi4File(source), 'events/sample.txt');
+        assert.deepStrictEqual(ids, Object.values(preview.eventItemsByNamespace).flat().map(event => event.id));
+    });
+
     it('extracts namespaces and child events from modern event files', () => {
         const events = getEvents(parseHoi4File(readFixture('events', 'modern-events.txt')), 'events/modern-events.txt');
         const modernEvents = events.eventItemsByNamespace.modern;

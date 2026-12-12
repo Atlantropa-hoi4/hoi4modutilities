@@ -162,6 +162,18 @@ function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
 }
 
 describe('image cache opened-source freshness', () => {
+    it('projects requested texture names without truncating the shared GFX map', async () => {
+        await withFreshnessCache(async (api, state) => {
+            const path = 'interface/test.gfx';
+            const selected = await api.getSpriteTextureFilesByGfxFile(path, new Set(['GFX_other', 'missing']));
+            assert.deepStrictEqual(Object.keys(selected), ['GFX_other']);
+            assert.strictEqual(selected.GFX_other, 'gfx/texture-1.png');
+            const all = await api.getSpriteTextureFilesByGfxFile(path);
+            assert.deepStrictEqual(Object.keys(all).sort(), ['GFX_other', 'GFX_test', 'GFX_third']);
+            assert.strictEqual(state.reads.length, 1);
+        });
+    });
+
     it('does not label an old cold GFX map with the version edited during its read', async () => {
         await withFreshnessCache(async (api, state) => {
             const read = deferred<void>();

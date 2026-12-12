@@ -4,7 +4,6 @@ import * as path from 'node:path';
 import * as vm from 'node:vm';
 import { createRequire } from 'node:module';
 import Module = require('module');
-import { ModuleKind, ScriptTarget, transpileModule } from 'typescript';
 import type * as FocusIndexApi from '../../src/util/sharedFocusIndex';
 import type * as GfxIndexApi from '../../src/util/gfxindex';
 import type { Node } from '../../src/hoiformat/hoiparser';
@@ -24,12 +23,15 @@ interface Harness {
     globalLists: number;
     services: TestIndexService[];
     globalGate: Promise<void>;
+    beforeRead?(file: string): Promise<void>;
 }
 class TestIndexService {
+    public readonly ensures: string[] = [];
     private readonly ready = new Set<string>();
     private readonly pending = new Map<string, Promise<void>>();
     constructor(private readonly targets: Record<string, Target>) {}
     ensure(id: string): Promise<void> {
+        this.ensures.push(id);
         if (this.ready.has(id)) { return Promise.resolve(); }
         const pending = this.pending.get(id);
         if (pending) { return pending; }
@@ -39,12 +41,14 @@ class TestIndexService {
         this.pending.set(id, task);
         return task;
     }
+    async warm(ids: string[]): Promise<void> { await Promise.all(ids.filter(id => !this.isReady(id)).map(id => this.ensure(id))); }
     isReady(id: string): boolean { return this.ready.has(id); }
     invalidate(id: string): void { this.ready.delete(id); this.pending.delete(id); this.targets[id].reset(); }
 }
 
 async function loadIndex(file: 'sharedFocusIndex' | 'gfxindex', harness: Harness): Promise<typeof FocusIndexApi | typeof GfxIndexApi> {
-    const sourcePath = path.resolve(__dirname, '../../../src/util', `${file}.ts`);
+    const sourcePath = path.resolve(__dirname, '../../src/util', `${file}.js`);
+    const scriptIndexPath = path.resolve(__dirname, '../../src/util/scriptIndex.js');
     const realRequire = createRequire(path.resolve(__dirname, '../../src/util', `${file}.js`));
     const nodeModule = Module as typeof Module & { _load: (request: string, parent: NodeModule | undefined, isMain: boolean) => unknown };
     const originalLoad = nodeModule._load;
@@ -57,20 +61,15 @@ async function loadIndex(file: 'sharedFocusIndex' | 'gfxindex', harness: Harness
     finally { nodeModule._load = originalLoad; }
     const { parseHoi4File } = realRequire('../hoiformat/hoiparser');
     const { getSpriteTypes } = realRequire('../hoiformat/spritetype');
-    const output = transpileModule(await fs.readFile(sourcePath, 'utf8'), {
-        compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 },
-    }).outputText;
+    const output = await fs.readFile(sourcePath, 'utf8');
+    const scriptIndex = await fs.readFile(scriptIndexPath, 'utf8');
+    const scriptExports = {};
     const exports = {};
     const chooseFiles = (options: ReadOptions): Record<string, string> => options.mod ? harness.workspaceFiles : options.dlc ? harness.dlcFiles : harness.baseFiles;
     const customRequire = (request: string): unknown => {
         if (request === 'vscode') { return {}; }
-        if (request === './common') {
-            return {
-                debounceByInput: (callback: unknown) => callback,
-                mapWithConcurrency: (files: string[], _limit: number, callback: (file: string) => Promise<void>) => Promise.all(files.map(callback)),
-                forceError: (error: unknown) => error, UserError: Error,
-            };
-        }
+        if (request === './workspaceIndexWatcher') { return {}; }
+        if (request === './scriptIndex') { return scriptExports; }
         if (request === '../services/indexService') {
             return { IndexService: class extends TestIndexService {
                 constructor(targets: Record<string, Target>) { super(targets); harness.services.push(this); }
@@ -85,6 +84,7 @@ async function loadIndex(file: 'sharedFocusIndex' | 'gfxindex', harness: Harness
                 },
                 readFileFromModOrHOI4: async (file: string, options: ReadOptions) => {
                     harness.reads.push(file);
+                    await harness.beforeRead?.(file);
                     const relative = file.slice(file.lastIndexOf('/') + 1);
                     return [Buffer.from(chooseFiles(options)[relative]), { toString: () => file }];
                 },
@@ -100,17 +100,51 @@ async function loadIndex(file: 'sharedFocusIndex' | 'gfxindex', harness: Harness
         if (request === './i18n') { return { localize: (_key: string, fallback: string) => fallback }; }
         if (request === './logger') { return { Logger: { error: (error: unknown) => { throw error; } } }; }
         if (request === './debug') { return { error: (error: unknown) => { throw error; } }; }
-        if (request === './modfile') { return {}; }
-        if (request === './nodecommon') { return {}; }
         return realRequire(request);
     };
+    vm.runInNewContext(scriptIndex, { exports: scriptExports, require: customRequire, AbortController, Buffer, console }, { filename: scriptIndexPath });
     vm.runInNewContext(output, { exports, require: customRequire, AbortController, Buffer, console, setTimeout, clearTimeout }, { filename: sourcePath });
     return exports as typeof FocusIndexApi | typeof GfxIndexApi;
 }
 
 describe('ready workspace index lookup cutover', function() {
     this.timeout(5_000);
+    it('checks workspace and global readiness only once per batch of sprite names', async () => {
+        const harness: Harness = {
+            enabled: true, workspaceFiles: { 'mod.gfx': 'spritetypes = { spritetype = { name = LOCAL texturefile = a } }' },
+            baseFiles: { 'base.gfx': 'spritetypes = { spritetype = { name = GLOBAL texturefile = b } }' },
+            dlcFiles: {}, reads: [], globalLists: 0, services: [], globalGate: Promise.resolve(),
+        };
+        const api = await loadIndex('gfxindex', harness) as typeof GfxIndexApi;
+        const repeated = Array<string>(5000).fill('LOCAL');
+        assert.deepStrictEqual([...await api.getGfxContainerFiles(repeated)], ['interface/mod.gfx']);
+        assert.strictEqual(harness.globalLists, 0);
+        assert.deepStrictEqual([...await api.getGfxContainerFiles(['GLOBAL', ...repeated, undefined, 'UNKNOWN'])],
+            ['interface/base.gfx', 'interface/mod.gfx']);
+        assert.deepStrictEqual(harness.services[0].ensures, ['workspace', 'workspace', 'global']);
+    });
+
     for (const kind of ['sharedFocusIndex', 'gfxindex'] as const) {
+        it(`${kind} resolves duplicate definitions in file order despite reversed read completion`, async () => {
+            const gfx = kind === 'gfxindex';
+            const source = gfx ? 'spritetypes = { spritetype = { name = SHARED texturefile = a } }' : 'shared_focus = { id = SHARED }';
+            const ext = gfx ? 'gfx' : 'txt';
+            let release!: () => void;
+            const gate = new Promise<void>(resolve => { release = resolve; });
+            const harness: Harness = {
+                enabled: true, workspaceFiles: { [`first.${ext}`]: source, [`last.${ext}`]: source, 'ignore.png': 'ignore' },
+                baseFiles: {}, dlcFiles: {}, reads: [], globalLists: 0, services: [], globalGate: Promise.resolve(),
+                beforeRead: async file => {
+                    if (file.endsWith('first.' + ext)) { await gate; }
+                    else { setImmediate(release); }
+                },
+            };
+            const api = await loadIndex(kind, harness);
+            const lookup = 'findFileByFocusKey' in api ? api.findFileByFocusKey : api.getGfxContainerFile;
+            assert.strictEqual(await lookup('SHARED'), gfx ? 'interface/last.gfx' : 'common/national_focus/first.txt');
+            assert.strictEqual(harness.reads.length, 2);
+        });
+
         it(`${kind} returns committed workspace hits without waiting for global files and preserves fallback layers`, async () => {
             let release!: () => void;
             const source = (name: string): string => kind === 'gfxindex'

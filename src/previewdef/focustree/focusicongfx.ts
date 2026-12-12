@@ -1,10 +1,13 @@
 import { uniq } from 'lodash';
+import { mapWithConcurrency } from '../../util/common';
+
+const assetLookupConcurrency = 8;
 
 export interface FocusIconGfxResolver {
-    resolveIndexedFile(gfxName: string): Promise<string | undefined>;
+    resolveIndexedFiles(gfxNames: readonly string[]): Promise<ReadonlyMap<string, string>>;
     listInterfaceGfxFiles(): Promise<string[]>;
     readSpriteNames(gfxFile: string): Promise<string[]>;
-    readSpriteTextureFiles?(gfxFile: string): Promise<Record<string, string | undefined>>;
+    readSpriteTextureFiles?(gfxFile: string, names: ReadonlySet<string>): Promise<Record<string, string | undefined>>;
     readTextureExpiryToken?(textureFile: string): Promise<string>;
     priorityGfxFiles?: readonly string[];
     fallbackScanLimit?: number;
@@ -57,12 +60,12 @@ export async function resolveFocusIconGfxAssets(
     const resolvedFiles = new Set<string>();
     const unresolvedNames = new Set<string>(uniqueIconNames);
     const resolvedIconNamesByFile = new Map<string, Set<string>>();
-    const gfxFileByIconName: Record<string, string> = {};
+    const gfxFileByIconName = new Map<string, string>();
     const scannedGfxFiles = new Set<string>();
 
     const addResolvedIcon = (gfxFile: string, iconName: string) => {
         resolvedFiles.add(gfxFile);
-        gfxFileByIconName[iconName] = gfxFile;
+        gfxFileByIconName.set(iconName, gfxFile);
         const iconNamesForFile = resolvedIconNamesByFile.get(gfxFile) ?? new Set<string>();
         iconNamesForFile.add(iconName);
         resolvedIconNamesByFile.set(gfxFile, iconNamesForFile);
@@ -83,22 +86,17 @@ export async function resolveFocusIconGfxAssets(
         let spriteNames: Set<string>;
         try {
             spriteNames = new Set(await resolver.readSpriteNames(gfxFile));
-            resolver.throwIfCancelled?.();
         } catch {
+            resolver.throwIfCancelled?.();
             return;
         }
+        resolver.throwIfCancelled?.();
 
-        let matched = false;
-        for (const unresolvedName of Array.from(unresolvedNames)) {
+        for (const unresolvedName of unresolvedNames) {
             if (spriteNames.has(unresolvedName)) {
                 unresolvedNames.delete(unresolvedName);
                 addResolvedIcon(gfxFile, unresolvedName);
-                matched = true;
             }
-        }
-
-        if (matched) {
-            resolvedFiles.add(gfxFile);
         }
     };
 
@@ -106,16 +104,12 @@ export async function resolveFocusIconGfxAssets(
         await scanGfxFile(gfxFile);
     }
 
-    const indexedNames = Array.from(unresolvedNames);
-    for (let batchStart = 0; batchStart < indexedNames.length; batchStart += 32) {
+    if (unresolvedNames.size > 0) {
         resolver.throwIfCancelled?.();
-        const batchNames = indexedNames.slice(batchStart, batchStart + 32);
-        const indexedFiles = await mapWithConcurrency(batchNames, 8, async iconName => ({
-            iconName,
-            indexedFile: await resolver.resolveIndexedFile(iconName),
-        }));
+        const indexedFiles = await resolver.resolveIndexedFiles([...unresolvedNames]);
         resolver.throwIfCancelled?.();
-        for (const { iconName, indexedFile } of indexedFiles) {
+        for (const iconName of unresolvedNames) {
+            const indexedFile = indexedFiles.get(iconName);
             if (indexedFile) {
                 unresolvedNames.delete(iconName);
                 addResolvedIcon(indexedFile, iconName);
@@ -123,58 +117,33 @@ export async function resolveFocusIconGfxAssets(
         }
     }
 
-    if (unresolvedNames.size === 0) {
-        const textureResolution = await resolveTextureFiles(resolvedIconNamesByFile, resolver);
-        return createFocusIconAssetResolution({
-            gfxFiles: Array.from(resolvedFiles),
-            gfxFileByIconName,
-            textureFiles: textureResolution.textureFiles,
-            textureFileByIconName: textureResolution.textureFileByIconName,
-            textureExpiryTokenByIconName: textureResolution.textureExpiryTokenByIconName,
-            unresolvedIconNames: [],
-        });
-    }
-
     // Zero disables fallback scans entirely; even enumerating the catalog can be expensive.
-    const fallbackGfxFiles = resolver.fallbackScanLimit === 0 ? [] : prioritizeFallbackGfxFiles(
-        await resolver.listInterfaceGfxFiles(),
-        resolver.priorityGfxFiles ?? [],
-        resolver.fallbackScanLimit,
-    );
-    for (const gfxFile of fallbackGfxFiles) {
-        if (unresolvedNames.size === 0) {
-            break;
+    if (unresolvedNames.size > 0 && resolver.fallbackScanLimit !== 0) {
+        resolver.throwIfCancelled?.();
+        const fallbackGfxFiles = prioritizeFallbackGfxFiles(
+            await resolver.listInterfaceGfxFiles(),
+            resolver.priorityGfxFiles ?? [],
+            resolver.fallbackScanLimit,
+        );
+        for (const gfxFile of fallbackGfxFiles) {
+            if (unresolvedNames.size === 0) {
+                break;
+            }
+            await scanGfxFile(gfxFile);
         }
-
-        await scanGfxFile(gfxFile);
     }
 
+    resolver.throwIfCancelled?.();
     const textureResolution = await resolveTextureFiles(resolvedIconNamesByFile, resolver);
+    resolver.throwIfCancelled?.();
     return createFocusIconAssetResolution({
         gfxFiles: Array.from(resolvedFiles),
-        gfxFileByIconName,
+        gfxFileByIconName: Object.fromEntries(gfxFileByIconName),
         textureFiles: textureResolution.textureFiles,
         textureFileByIconName: textureResolution.textureFileByIconName,
         textureExpiryTokenByIconName: textureResolution.textureExpiryTokenByIconName,
         unresolvedIconNames: Array.from(unresolvedNames),
     });
-}
-
-async function mapWithConcurrency<T, R>(
-    values: readonly T[],
-    concurrency: number,
-    mapper: (value: T) => Promise<R>,
-): Promise<R[]> {
-    const results = new Array<R>(values.length);
-    let nextIndex = 0;
-    const workers = Array.from({ length: Math.min(concurrency, values.length) }, async () => {
-        while (nextIndex < values.length) {
-            const index = nextIndex++;
-            results[index] = await mapper(values[index]);
-        }
-    });
-    await Promise.all(workers);
-    return results;
 }
 
 function isResolvableFocusIconName(iconName: string | undefined): iconName is string {
@@ -235,48 +204,53 @@ async function resolveTextureFiles(
         };
     }
 
-    const textureFiles = new Set<string>();
-    const textureFileByIconName: Record<string, string> = {};
-    const textureExpiryTokenByIconName: Record<string, string> = {};
-    const textureExpiryTokenByFile = new Map<string, Promise<string>>();
-    await Promise.all(Array.from(resolvedIconNamesByFile.entries()).map(async ([gfxFile, iconNames]) => {
+    const textureFileByIconName = new Map<string, string>();
+    const textureExpiryTokenByIconName = new Map<string, string>();
+    const files = Array.from(resolvedIconNamesByFile);
+    const sprites = await mapWithConcurrency(files, assetLookupConcurrency, async ([gfxFile, names]) => {
         resolver.throwIfCancelled?.();
-        let textureFilesByName: Record<string, string | undefined>;
         try {
-            textureFilesByName = await resolver.readSpriteTextureFiles!(gfxFile);
-            resolver.throwIfCancelled?.();
+            return await resolver.readSpriteTextureFiles!(gfxFile, names);
         } catch {
-            return;
-        }
-
-        for (const iconName of iconNames) {
             resolver.throwIfCancelled?.();
-            const textureFile = textureFilesByName[iconName];
-            if (textureFile) {
-                const normalizedTextureFile = textureFile.replace(/\\+/g, '/');
-                textureFiles.add(normalizedTextureFile);
-                textureFileByIconName[iconName] = normalizedTextureFile;
-                if (resolver.readTextureExpiryToken) {
-                    try {
-                        let tokenPromise = textureExpiryTokenByFile.get(normalizedTextureFile);
-                        if (!tokenPromise) {
-                            tokenPromise = resolver.readTextureExpiryToken(normalizedTextureFile);
-                            textureExpiryTokenByFile.set(normalizedTextureFile, tokenPromise);
-                        }
-                        textureExpiryTokenByIconName[iconName] = await tokenPromise;
-                        resolver.throwIfCancelled?.();
-                    } catch {
-                        textureExpiryTokenByIconName[iconName] = '';
-                    }
-                }
-            }
+            return undefined;
         }
-    }));
+    });
+
+    // Merge in request order even when GFX reads complete out of order.
+    for (const [index, byName] of sprites.entries()) {
+        resolver.throwIfCancelled?.();
+        if (!byName) { continue; }
+        const [, iconNames] = files[index];
+        for (const iconName of iconNames) {
+            const texture = byName[iconName];
+            if (typeof texture !== 'string' || !texture) { continue; }
+            textureFileByIconName.set(iconName, texture.replace(/\\+/g, '/'));
+        }
+    }
+
+    const textureFiles = [...new Set(textureFileByIconName.values())];
+    if (resolver.readTextureExpiryToken) {
+        const tokens = new Map(await mapWithConcurrency(textureFiles, assetLookupConcurrency, async file => {
+            resolver.throwIfCancelled?.();
+            let token: string;
+            try {
+                token = await resolver.readTextureExpiryToken!(file);
+            } catch {
+                token = '';
+            }
+            resolver.throwIfCancelled?.();
+            return [file, token] as const;
+        }));
+        for (const [icon, texture] of textureFileByIconName) {
+            textureExpiryTokenByIconName.set(icon, tokens.get(texture)!);
+        }
+    }
 
     return {
-        textureFiles: Array.from(textureFiles),
-        textureFileByIconName,
-        textureExpiryTokenByIconName,
+        textureFiles,
+        textureFileByIconName: Object.fromEntries(textureFileByIconName),
+        textureExpiryTokenByIconName: Object.fromEntries(textureExpiryTokenByIconName),
     };
 }
 

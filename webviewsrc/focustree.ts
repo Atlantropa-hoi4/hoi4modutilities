@@ -21,7 +21,6 @@ window.addEventListener('load', runSafely(async function() {
     initializeFocusPresentation(() => focusScene.measureAllMounted());
     setSceneMaterializedListener(() => postFocusTreeDiagnostics('sceneMaterialized', {
         focusGridBoxItemCount: Object.keys(runtime.focusPositions).length,
-        renderedFocusHitCount: Array.from(focusScene.mountedFocusIds()).length,
     }));
     window.addEventListener('message', handleHostMessage);
 

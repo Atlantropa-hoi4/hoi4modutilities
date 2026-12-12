@@ -135,11 +135,16 @@ export async function getSpriteByGfxNameFromResolvedFiles(name: string, gfxFileP
     });
 }
 
-export async function getSpriteTextureFilesByGfxFile(gfxFilePath: string): Promise<Record<string, string | undefined>> {
+export async function getSpriteTextureFilesByGfxFile(
+    gfxFilePath: string,
+    names?: Iterable<string>,
+): Promise<Record<string, string | undefined>> {
     const gfxMap = await gfxMapCache.get(gfxFilePath);
-    const result: Record<string, string> = {};
-    for (const [name, sprite] of Object.entries(gfxMap)) {
-        result[name] = sprite.texturefile;
+    const result: Record<string, string> = Object.create(null);
+    for (const name of names ?? Object.keys(gfxMap)) {
+        if (Object.hasOwn(gfxMap, name)) {
+            result[name] = gfxMap[name].texturefile;
+        }
     }
     return result;
 }
@@ -252,7 +257,7 @@ async function decodeImage(relativePath: string): Promise<Image | undefined> {
 }
 
 async function loadGfxMap(path: string): Promise<Record<string, AnySpriteType>> {
-    const gfxMap: Record<string, AnySpriteType> = {};
+    const gfxMap: Record<string, AnySpriteType> = Object.create(null);
     await measureAsync('image.gfxMap.load', { path }, async () => {
         try {
             const [buffer, realPath] = await readFileFromModOrHOI4(path);

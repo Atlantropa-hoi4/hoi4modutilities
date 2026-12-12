@@ -3,38 +3,42 @@ import { YAMLException } from 'js-yaml';
 
 export type ParsedLocalisationData = Record<string, Record<string, string>>;
 
+/** Localisation keys are data, including the legacy Object.prototype setter name. */
+export function setTranslation(target: Record<string, string>, key: string, value: string): void {
+    if (key === '__proto__') {
+        Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+    } else {
+        target[key] = value;
+    }
+}
+
 export function parseLocalisationFileContent(fileContent: string): ParsedLocalisationData {
     return parseLocalisationFile(preprocessYamlContent(fileContent));
 }
 
+const languageHeader = /^(l_[A-Za-z_]+)\s*:\s*(?:#.*)?$/;
+const quotedEntry = /^([^:]+):\s*(?:\d+\s*)?("(?:[^"\\]|\\.)*")\s*(?:#.*)?$/;
+
 export function preprocessYamlContent(fileContent: string): string {
-    const lines = fileContent.split(/\r?\n/);
+    const lines: string[] = [];
+    for (const raw of fileContent.split(/\r?\n/)) {
+        const line = raw.trimStart();
+        if (!line || line.startsWith('#')) { continue; }
+        if (!lines.length || languageHeader.test(line)) {
+            lines.push(line);
+            continue;
+        }
 
-    // Filter out any lines that start with #, regardless of leading spaces
-    const filteredLines = lines.filter(line =>
-        !/^\s*#/.test(line)
-    );
-
-    const header = filteredLines.length > 0 ? filteredLines[0].replace(/^\s+/, '') : '';
-    // Can't the goddamn Paradox employees and modders just write standard localization yml files?
-    const processedLines = filteredLines.slice(1).map(line => {
-        return ' ' + line
-            .replace(/\n/g, 'YAMLParsingLFReplacement')
-            .replace(
-                /^\s*([^:]+?)\s*:\s*\d*\s*"((?:[^"\\]|\\.)*)"(?:\s*#.*)?$/,
-                (match, p1, p2) => {
-                    // Replace unescaped quotes with escaped ones
-                    const escapedContent = p2.replace(/(?<!\\)"/g, '\\"');
-                    return `${p1.trim()}: "${escapedContent}"`;
-                }
-            )
-            .replace(/:(\d+)(?=[^"]*")/, ':')
-            .replace(/^\s+/, '');
-    }).filter(line =>
-        line.trim() !== ''
-    );
-
-    return [header, ...processedLines].join('\n');
+        // The version belongs to the key. Colons, digits and escapes inside the value are literal.
+        const entry = quotedEntry.exec(line);
+        if (entry) {
+            lines.push(' ' + entry[1].trimEnd() + ': ' + entry[2]);
+        } else {
+            // Preserve malformed prose for the tolerant line parser below.
+            lines.push(' ' + line.replace(/^([^:]+:)\d+(?=[^"]*")/, '$1'));
+        }
+    }
+    return lines.join('\n');
 }
 
 export function parseLocalisationFile(fileContent: string): ParsedLocalisationData {
@@ -72,7 +76,7 @@ function parseYamlLocalisationFile(fileContent: string): ParsedLocalisationData 
         for (const key in entries) {
             const value = (entries as Record<string, unknown>)[key];
             if (typeof value === 'string') {
-                result[langKey][key] = restoreLineFeeds(value);
+                setTranslation(result[langKey], key, value);
             }
         }
     }
@@ -85,7 +89,7 @@ function parseLocalisationLines(fileContent: string): ParsedLocalisationData {
     let currentLanguage: string | undefined;
 
     for (const line of fileContent.split(/\r?\n/)) {
-        const header = /^\s*\uFEFF?(l_[A-Za-z_]+)\s*:\s*$/.exec(line);
+        const header = languageHeader.exec(line.trimStart());
         if (header) {
             currentLanguage = header[1];
             result[currentLanguage] = result[currentLanguage] || {};
@@ -104,7 +108,7 @@ function parseLocalisationLines(fileContent: string): ParsedLocalisationData {
             continue;
         }
 
-        result[currentLanguage][entry[1].trim()] = restoreLineFeeds(decodeLocalisationValue(entry[2]));
+        setTranslation(result[currentLanguage], entry[1].trim(), decodeLocalisationValue(entry[2]));
     }
 
     return result;
@@ -121,8 +125,4 @@ function decodeLocalisationValue(value: string): string {
             default: return `\\${escape}`;
         }
     });
-}
-
-function restoreLineFeeds(value: string): string {
-    return value.replace(/YAMLParsingLFReplacement/g, '\n');
 }
